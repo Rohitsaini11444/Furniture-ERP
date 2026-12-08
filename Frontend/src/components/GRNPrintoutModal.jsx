@@ -45,7 +45,7 @@ export default function GRNPrintoutModal({ receipt, onClose }) {
           className="no-print"
           style={{
             display: 'flex',
-            justify: 'space-between',
+            justifyContent: 'space-between',
             alignItems: 'center',
             padding: '1rem 1.5rem',
             backgroundColor: '#059669',
@@ -245,16 +245,16 @@ export default function GRNPrintoutModal({ receipt, onClose }) {
                         </div>
                       </td>
                       <td style={{ padding: '10px', textAlign: 'right', fontWeight: 700 }}>
-                        {totOrd > 0 ? `${fmtQty(totOrd)} ${unitStr}` : '—'}
+                        {totOrd > 0 ? `${fmtQty(totOrd, unitStr)} ${unitStr}` : '—'}
                       </td>
                       <td style={{ padding: '10px', textAlign: 'right', fontWeight: 800, backgroundColor: '#ecfdf5', color: '#047857' }}>
-                        {fmtQty(cBatch)} {unitStr}
+                        {fmtQty(cBatch, unitStr)} {unitStr}
                       </td>
                       <td style={{ padding: '10px', textAlign: 'right', fontWeight: 800, color: '#16a34a', backgroundColor: '#f0fdf4' }}>
-                        {fmtQty(pQty)} {unitStr}
+                        {fmtQty(pQty, unitStr)} {unitStr}
                       </td>
                       <td style={{ padding: '10px', textAlign: 'right', fontWeight: 800, color: '#dc2626', backgroundColor: '#fef2f2' }}>
-                        {fmtQty(rQty)} {unitStr}
+                        {fmtQty(rQty, unitStr)} {unitStr}
                       </td>
                     </tr>
                   );

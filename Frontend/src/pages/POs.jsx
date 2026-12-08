@@ -22,6 +22,14 @@ import { useLastVisitedItem } from '../hooks/useLastVisitedItem';
 import useUnsavedChanges from '../hooks/useUnsavedChanges';
 import UnsavedChangesModal from '../components/UnsavedChangesModal';
 import { useDrafts } from '../context/DraftsContext';
+import {
+  fmtQty,
+  isWholeNumberUnit,
+  isWholeNumberValue,
+  normalizeQtyForInput,
+  blockDecimalKeyDown,
+  extractApiErrorMessage
+} from '../utils/formatters';
 
 
 // ─── Status badge helpers ──────────────────────────────────────────────────────
@@ -73,15 +81,18 @@ function formatDisplayDate(dateStr) {
 function SupplierModal({ onClose, onSaved }) {
   const [form, setForm] = useState({ name: '', address: '', phone: '', gstin: '', state_name: '' });
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setSaving(true);
+    setErrorMsg('');
     try {
       const res = await api.post('/suppliers/', form);
       onSaved(res.data);
     } catch (err) {
       console.error(err);
+      setErrorMsg(extractApiErrorMessage(err, 'Failed to save supplier.'));
     } finally {
       setSaving(false);
     }
@@ -96,6 +107,11 @@ function SupplierModal({ onClose, onSaved }) {
         </div>
         <div className="modal-body">
           <form onSubmit={handleSubmit}>
+            {errorMsg && (
+              <div style={{ backgroundColor: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', padding: '0.65rem 0.85rem', marginBottom: '0.9rem', color: '#991b1b', fontSize: '0.84rem', fontWeight: 600, whiteSpace: 'pre-line' }}>
+                {errorMsg}
+              </div>
+            )}
             <div className="form-grid-2">
               {[
                 { key: 'name', label: 'Supplier Name *', req: true },
@@ -132,34 +148,7 @@ function SupplierModal({ onClose, onSaved }) {
 
 // ─── API Error Parser ──────────────────────────────────────────────────────────
 function formatApiError(err) {
-  if (!err || !err.response) return err?.message || 'Network or connection error occurred.';
-  const data = err.response.data;
-  if (!data) return 'Failed to save Purchase Order. Please try again.';
-  if (typeof data === 'string') return data;
-  if (typeof data === 'object') {
-    const errorList = [];
-    for (const [key, val] of Object.entries(data)) {
-      if (key === 'items' && Array.isArray(val)) {
-        val.forEach((itemErr, idx) => {
-          if (typeof itemErr === 'object' && itemErr !== null) {
-            for (const [fName, fVal] of Object.entries(itemErr)) {
-              const msg = Array.isArray(fVal) ? fVal.join(' ') : String(fVal);
-              const label = fName === 'quantity' ? 'Quantity' : fName === 'rate' ? 'Rate' : fName === 'description' ? 'Description' : fName;
-              errorList.push(`Line Item #${idx + 1} (${label}): ${msg}`);
-            }
-          } else if (itemErr) {
-            errorList.push(`Line Item #${idx + 1}: ${Array.isArray(itemErr) ? itemErr.join(' ') : String(itemErr)}`);
-          }
-        });
-      } else {
-        const msg = Array.isArray(val) ? val.join(' ') : String(val);
-        const label = key === 'po_number' ? 'PO Number' : key === 'po_date' ? 'PO Date' : key === 'due_date' ? 'Due Date' : key === 'supplier' ? 'Supplier' : key;
-        errorList.push(`${label}: ${msg}`);
-      }
-    }
-    return errorList.join('\n') || 'Validation failed. Please review your input.';
-  }
-  return 'Failed to save Purchase Order.';
+  return extractApiErrorMessage(err, 'Failed to save Purchase Order. Please try again.');
 }
 
 // ─── PO Form (Create / Edit) ───────────────────────────────────────────────────
@@ -319,12 +308,16 @@ function POForm({ poId, onBack, onSaved }) {
             buyer_pi: it.buyer_pi || d.buyer_pi || '',
             buyer_pi_item: it.buyer_pi_item || '',
             description: it.description,
-            quantity: it.quantity,
+            quantity: normalizeQtyForInput(it.quantity, it.unit || 'pcs'),
             unit: it.unit,
             rate: it.rate,
             amount: it.amount,
           }));
           setItems(loadedItems.length ? loadedItems : [emptyItem()]);
+        })
+        .catch(err => {
+          console.error('Error loading PO:', err);
+          setFormError(extractApiErrorMessage(err, 'Failed to load Purchase Order details.'));
         })
         .finally(() => setLoading(false));
     }
@@ -545,6 +538,11 @@ function POForm({ poId, onBack, onSaved }) {
 
       if (isNaN(q) || q <= 0) {
         setFormError(`Line Item #${i + 1}: Quantity must be greater than 0.`);
+        return;
+      }
+      if (isWholeNumberUnit(it.unit) && !isWholeNumberValue(it.quantity)) {
+        const floorVal = Math.floor(q);
+        setFormError(`Line Item #${i + 1}: Quantity cannot be in decimals (${it.quantity}) for '${it.unit || 'pcs'}'. Please enter a whole number (e.g. ${floorVal} or ${floorVal + 1}).`);
         return;
       }
       if (q > 999999) {
@@ -1138,11 +1136,25 @@ function POForm({ poId, onBack, onSaved }) {
                             onChange={e => updateItem(idx, 'description', e.target.value)} />
                         </td>
                         <td style={{ padding: '6px 8px' }}>
-                          <input required type="number" step="0.01" min="0.01" max="999999" className="form-input"
-                            disabled={isStoreManager}
-                            style={{ width: '95px', fontSize: '0.82rem', padding: '6px 8px' }}
-                            placeholder="0.00" value={item.quantity}
-                            onChange={e => updateItem(idx, 'quantity', e.target.value)} />
+                          {(() => {
+                            const isWhole = isWholeNumberUnit(item.unit);
+                            return (
+                              <input
+                                required
+                                type="number"
+                                step={isWhole ? '1' : '0.01'}
+                                min={isWhole ? '1' : '0.01'}
+                                max="999999"
+                                className="form-input"
+                                disabled={isStoreManager}
+                                style={{ width: '95px', fontSize: '0.82rem', padding: '6px 8px' }}
+                                placeholder={isWhole ? '0' : '0.00'}
+                                value={item.quantity}
+                                onKeyDown={e => blockDecimalKeyDown(e, item.unit)}
+                                onChange={e => updateItem(idx, 'quantity', e.target.value)}
+                              />
+                            );
+                          })()}
                           {item.remaining_quantity !== undefined && (
                             <div style={{ fontSize: '0.72rem', color: '#059669', fontWeight: 600, marginTop: '2px', whiteSpace: 'nowrap' }}>
                               Rem: {item.remaining_quantity}{item.pi_units ? ` / ${item.pi_units}` : ''}
@@ -1401,6 +1413,7 @@ function POs() {
 
   const [statusFilter, setStatusFilter] = useState('');
   const [loading, setLoading] = useState(true);
+  const [listError, setListError] = useState('');
   const [downloading, setDownloading] = useState(null);
 
   // Pagination & Ordering
@@ -1503,6 +1516,7 @@ function POs() {
     }
 
     setLoading(true);
+    setListError('');
     const params = { page: currentPage, page_size: 50, ordering: ordering };
     if (debouncedSearch) params.search = debouncedSearch;
     if (statusFilter) params.status = statusFilter;
@@ -1518,7 +1532,10 @@ function POs() {
           setTotalPages(1);
         }
       })
-      .catch(err => console.error(err))
+      .catch(err => {
+        console.error(err);
+        setListError(extractApiErrorMessage(err, 'Failed to load Purchase Orders.'));
+      })
       .finally(() => setLoading(false));
   }, [currentPage, ordering, debouncedSearch, statusFilter, drafts, suppliers, supervisors]);
 
@@ -1556,7 +1573,7 @@ function POs() {
         fetchPOs();
       } catch (err) {
         console.error('Failed to cancel PO', err);
-        alert('Failed to cancel Purchase Order.');
+        setListError(extractApiErrorMessage(err, 'Failed to cancel Purchase Order.'));
       }
     }
   };
@@ -1576,7 +1593,7 @@ function POs() {
       window.URL.revokeObjectURL(url);
     } catch (err) {
       console.error(err);
-      alert('Failed to download PDF.');
+      setListError(extractApiErrorMessage(err, 'Failed to download PDF.'));
     } finally {
       setDownloading(null);
     }
@@ -2185,6 +2202,17 @@ function POs() {
             </div>
 
             {/* ── Desktop Table ── */}
+            {listError && (
+              <div style={{ backgroundColor: '#fef2f2', border: '1.5px solid #fca5a5', borderRadius: '12px', padding: '0.85rem 1.15rem', marginBottom: '1rem', color: '#991b1b', fontSize: '0.88rem', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', whiteSpace: 'pre-line' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <AlertCircle size={18} color="#dc2626" />
+                  <span>{listError}</span>
+                </div>
+                <button type="button" onClick={() => setListError('')} style={{ background: 'none', border: 'none', color: '#991b1b', cursor: 'pointer' }}>
+                  <X size={16} />
+                </button>
+              </div>
+            )}
             <div className="po-desktop-table table-fade-slide-in">
               <div className="po-table-card">
                 <table>
@@ -2276,7 +2304,7 @@ function POs() {
                           </td>
                           <td>
                             <span style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '3px 8px', fontSize: '0.76rem', fontWeight: 700, color: '#334155', whiteSpace: 'nowrap' }}>
-                              {(p.items || []).length} Item{(p.items || []).length !== 1 ? 's' : ''} ({totalQty} pcs)
+                              {(p.items || []).length} Item{(p.items || []).length !== 1 ? 's' : ''} ({fmtQty(totalQty)} pcs)
                             </span>
                           </td>
                           <td style={{ fontWeight: 800, color: '#0f172a', fontSize: '0.92rem', whiteSpace: 'nowrap' }}>

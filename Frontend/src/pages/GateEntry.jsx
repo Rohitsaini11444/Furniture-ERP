@@ -15,6 +15,13 @@ import DebitNotePrintout from '../components/DebitNotePrintout';
 import GRNPrintoutModal from '../components/GRNPrintoutModal';
 import RecordInstallmentModal from '../components/RecordInstallmentModal';
 import { useLastVisitedItem } from '../hooks/useLastVisitedItem';
+import {
+  fmtQty,
+  isWholeNumberUnit,
+  isWholeNumberValue,
+  blockDecimalKeyDown,
+  extractApiErrorMessage
+} from '../utils/formatters';
 
 function formatDisplayDate(dateStr) {
   if (!dateStr) return '—';
@@ -53,24 +60,27 @@ function InlineDefectLogs({ item, onClose, onReplySaved }) {
   const { isAdmin } = useAuth();
   const [replies, setReplies] = useState({});
   const [savingReply, setSavingReply] = useState({});
+  const [replyError, setReplyError] = useState('');
   const [currentIndex, setCurrentIndex] = useState(0);
 
   const defects = item.defects || [];
 
   const handleReplyChange = (defectId, text) => {
     setReplies(prev => ({ ...prev, [defectId]: text }));
+    if (replyError) setReplyError('');
   };
 
   const submitReply = async (defectId) => {
     const text = replies[defectId];
     if (!text) return;
     setSavingReply(prev => ({ ...prev, [defectId]: true }));
+    setReplyError('');
     try {
       await api.patch(`/supplier-po-defects/${defectId}/`, { admin_reply: text });
       onReplySaved();
     } catch (err) {
       console.error(err);
-      alert('Failed to save reply.');
+      setReplyError(extractApiErrorMessage(err, 'Failed to save reply.'));
     } finally {
       setSavingReply(prev => ({ ...prev, [defectId]: false }));
     }
@@ -96,7 +106,7 @@ function InlineDefectLogs({ item, onClose, onReplySaved }) {
 
       <div>
         <div style={{ fontSize: '0.9rem', marginBottom: '0.5rem' }}>
-          <strong style={{ color: '#1e293b' }}>Rejected Qty:</strong> <span style={{ color: '#dc2626', fontWeight: 700 }}>{d.quantity} pcs</span>
+          <strong style={{ color: '#1e293b' }}>Rejected Qty:</strong> <span style={{ color: '#dc2626', fontWeight: 700 }}>{fmtQty(d.quantity, item.unit || 'pcs')} {item.unit || 'pcs'}</span>
         </div>
         <div style={{ fontSize: '0.9rem', marginBottom: '0.5rem' }}>
           <strong style={{ color: '#1e293b' }}>Reported By:</strong> <span style={{ color: '#334155' }}>{d.reported_by_name || 'Unknown'}</span>
@@ -147,6 +157,11 @@ function InlineDefectLogs({ item, onClose, onReplySaved }) {
                 {savingReply[d.id] ? 'Saving...' : 'Submit Reply'}
               </button>
             </div>
+            {replyError && (
+              <div style={{ color: '#dc2626', fontSize: '0.8rem', fontWeight: 600, marginTop: '6px' }}>
+                {replyError}
+              </div>
+            )}
           </div>
         ) : null}
 
@@ -173,6 +188,9 @@ function RejectItemModal({ item, remaining, onClose, onSaved }) {
   const [quantity, setQuantity] = useState('');
   const [remark, setRemark] = useState('');
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const unitLabel = item?.unit || 'pcs';
+  const wholeOnly = isWholeNumberUnit(unitLabel);
 
   const canvasRef = useRef(null);
   const [imageLoaded, setImageLoaded] = useState(false);
@@ -296,7 +314,7 @@ function RejectItemModal({ item, remaining, onClose, onSaved }) {
       onSaved();
     } catch (err) {
       console.error(err);
-      alert('Failed to save defect.');
+      setErrorMsg(extractApiErrorMessage(err, 'Failed to save defect.'));
     } finally {
       setSaving(false);
     }
@@ -304,6 +322,25 @@ function RejectItemModal({ item, remaining, onClose, onSaved }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setErrorMsg('');
+    const qtyNum = Number(quantity);
+    if (!quantity || !Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setErrorMsg('Please enter a valid rejected quantity greater than 0.');
+      return;
+    }
+    if (wholeOnly && !isWholeNumberValue(quantity)) {
+      const floorVal = Math.floor(qtyNum);
+      setErrorMsg(`Rejected quantity cannot be in decimals (${quantity}) for '${unitLabel}'. Please enter a whole number (e.g. ${floorVal} or ${floorVal + 1}).`);
+      return;
+    }
+    if (qtyNum > remaining + 0.0001) {
+      setErrorMsg(`Rejected quantity (${qtyNum}) cannot exceed remaining balance (${fmtQty(remaining, unitLabel)}).`);
+      return;
+    }
+    if (!remark.trim()) {
+      setErrorMsg('Please enter a remark describing the defect.');
+      return;
+    }
     
     if (imageLoaded && canvasRef.current) {
       canvasRef.current.toBlob(blob => {
@@ -322,11 +359,25 @@ function RejectItemModal({ item, remaining, onClose, onSaved }) {
           <button className="modal-close" onClick={onClose}>✕</button>
         </div>
         <div className="modal-body">
-          <form onSubmit={handleSubmit}>
+          <form onSubmit={handleSubmit} noValidate>
+            {errorMsg && (
+              <div style={{ backgroundColor: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', padding: '0.65rem 0.85rem', marginBottom: '0.9rem', color: '#991b1b', fontSize: '0.84rem', fontWeight: 600, whiteSpace: 'pre-line' }}>
+                {errorMsg}
+              </div>
+            )}
             <div className="form-group">
-              <label className="form-label">Rejected Quantity * (Max: {remaining})</label>
-              <input required type="number" min="0.01" step="0.01" max={remaining} className="form-input"
-                value={quantity} onChange={e => setQuantity(e.target.value)} />
+              <label className="form-label">Rejected Quantity * (Max: {fmtQty(remaining, unitLabel)} {unitLabel})</label>
+              <input
+                required
+                type="number"
+                min={wholeOnly ? '1' : '0.01'}
+                step={wholeOnly ? '1' : '0.01'}
+                max={remaining}
+                className="form-input"
+                value={quantity}
+                onKeyDown={e => blockDecimalKeyDown(e, unitLabel)}
+                onChange={e => { setQuantity(e.target.value); if (errorMsg) setErrorMsg(''); }}
+              />
             </div>
             <div className="form-group">
               <label className="form-label">Remark *</label>
@@ -381,12 +432,30 @@ function PassItemModal({ item, remaining, onClose, onSaved }) {
   const [invoiceNo, setInvoiceNo] = useState('');
   const [vehicleNo, setVehicleNo] = useState('');
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const unitLabel = item?.unit || 'pcs';
+  const wholeOnly = isWholeNumberUnit(unitLabel);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setErrorMsg('');
+    const addedQty = Number(quantity);
+    if (!quantity || !Number.isFinite(addedQty) || addedQty <= 0) {
+      setErrorMsg('Please enter a valid quantity greater than 0.');
+      return;
+    }
+    if (wholeOnly && !isWholeNumberValue(quantity)) {
+      const floorVal = Math.floor(addedQty);
+      setErrorMsg(`Quantity cannot be in decimals (${quantity}) for '${unitLabel}'. Please enter a whole number (e.g. ${floorVal} or ${floorVal + 1}).`);
+      return;
+    }
+    if (addedQty > remaining + 0.0001) {
+      setErrorMsg(`Quantity (${addedQty}) cannot exceed remaining balance (${fmtQty(remaining, unitLabel)} ${unitLabel}).`);
+      return;
+    }
+
     setSaving(true);
     try {
-      const addedQty = parseFloat(quantity);
       const res = await api.post(`/supplier-po-items/${item.id}/receive-qc/`, { 
         passed_qty: addedQty,
         supplier_invoice_no: invoiceNo,
@@ -395,7 +464,7 @@ function PassItemModal({ item, remaining, onClose, onSaved }) {
       onSaved(res.data?.receipt);
     } catch (err) {
       console.error(err);
-      alert('Failed to save passed quantity.');
+      setErrorMsg(extractApiErrorMessage(err, 'Failed to save passed quantity.'));
     } finally {
       setSaving(false);
     }
@@ -409,11 +478,25 @@ function PassItemModal({ item, remaining, onClose, onSaved }) {
           <button className="modal-close" onClick={onClose}>✕</button>
         </div>
         <div className="modal-body">
-          <form onSubmit={handleSubmit}>
+          <form onSubmit={handleSubmit} noValidate>
+            {errorMsg && (
+              <div style={{ backgroundColor: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', padding: '0.65rem 0.85rem', marginBottom: '0.9rem', color: '#991b1b', fontSize: '0.84rem', fontWeight: 600, whiteSpace: 'pre-line' }}>
+                {errorMsg}
+              </div>
+            )}
             <div className="form-group">
-              <label className="form-label">Quantity to Pass * (Max: {remaining})</label>
-              <input required type="number" min="0.01" step="0.01" max={remaining} className="form-input"
-                value={quantity} onChange={e => setQuantity(e.target.value)} />
+              <label className="form-label">Quantity to Pass * (Max: {fmtQty(remaining, unitLabel)} {unitLabel})</label>
+              <input
+                required
+                type="number"
+                min={wholeOnly ? '1' : '0.01'}
+                step={wholeOnly ? '1' : '0.01'}
+                max={remaining}
+                className="form-input"
+                value={quantity}
+                onKeyDown={e => blockDecimalKeyDown(e, unitLabel)}
+                onChange={e => { setQuantity(e.target.value); if (errorMsg) setErrorMsg(''); }}
+              />
             </div>
             <div className="form-group">
               <label className="form-label">Supplier Invoice / Challan No. (Optional)</label>
@@ -446,6 +529,7 @@ function QCForm({ poId, onBack }) {
   const [poReceipts, setPoReceipts] = useState([]);
   const [poDebitNotes, setPoDebitNotes] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [showRecordInstallmentModal, setShowRecordInstallmentModal] = useState(
     searchParams.get('action') === 'record'
   );
@@ -457,6 +541,7 @@ function QCForm({ poId, onBack }) {
 
   const loadPO = useCallback(() => {
     setLoading(true);
+    setLoadError('');
     Promise.all([
       api.get(`/supplier-pos/${poId}/`),
       api.get('/gate-inward-receipts/', { params: { supplier_po: poId } }),
@@ -465,12 +550,28 @@ function QCForm({ poId, onBack }) {
       setPo(poRes.data);
       setPoReceipts(rcptRes.data?.results || rcptRes.data || []);
       setPoDebitNotes(dnRes.data?.results || dnRes.data || []);
+    }).catch(err => {
+      console.error('Failed to load Gate Entry PO:', err);
+      setLoadError(extractApiErrorMessage(err, 'Failed to load Purchase Order details.'));
     }).finally(() => setLoading(false));
   }, [poId]);
 
   useEffect(() => { loadPO(); }, [loadPO]);
 
   if (loading) return <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-muted)' }}>Loading PO details…</div>;
+  if (loadError) return (
+    <div style={{ padding: '2rem', maxWidth: '600px', margin: '2rem auto', backgroundColor: '#fef2f2', border: '1.5px solid #fca5a5', borderRadius: '14px', color: '#991b1b' }}>
+      <div style={{ fontWeight: 800, fontSize: '1rem', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+        <AlertTriangle size={20} color="#dc2626" />
+        <span>Failed to Load Gate Entry</span>
+      </div>
+      <div style={{ fontSize: '0.9rem', marginBottom: '1rem', whiteSpace: 'pre-line' }}>{loadError}</div>
+      <div style={{ display: 'flex', gap: '0.75rem' }}>
+        <button type="button" className="btn-secondary" onClick={onBack}>Back</button>
+        <button type="button" className="btn-primary" onClick={loadPO}>Retry</button>
+      </div>
+    </div>
+  );
   if (!po) return null;
 
   const items = po.items || [];
@@ -664,7 +765,7 @@ function QCForm({ poId, onBack }) {
               Total Items
             </div>
             <div style={{ fontSize: '0.68rem', fontWeight: 600, color: '#2563eb', marginTop: '2px' }}>
-              {totalOrderedUnits} pcs
+              {fmtQty(totalOrderedUnits)} pcs
             </div>
           </div>
 
@@ -690,7 +791,7 @@ function QCForm({ poId, onBack }) {
               Passed
             </div>
             <div style={{ fontSize: '0.68rem', fontWeight: 600, color: '#16a34a', marginTop: '2px' }}>
-              {totalPassedUnits} pcs
+              {fmtQty(totalPassedUnits)} pcs
             </div>
           </div>
 
@@ -716,7 +817,7 @@ function QCForm({ poId, onBack }) {
               Rejected
             </div>
             <div style={{ fontSize: '0.68rem', fontWeight: 600, color: '#dc2626', marginTop: '2px' }}>
-              {totalRejectedUnits} pcs
+              {fmtQty(totalRejectedUnits)} pcs
             </div>
           </div>
 
@@ -742,7 +843,7 @@ function QCForm({ poId, onBack }) {
               Outstanding
             </div>
             <div style={{ fontSize: '0.68rem', fontWeight: 700, color: totalOutstandingUnits === 0 ? '#059669' : '#ea580c', marginTop: '2px' }}>
-              {totalOutstandingUnits} pcs
+              {fmtQty(totalOutstandingUnits)} pcs
             </div>
           </div>
         </div>
@@ -879,7 +980,7 @@ function QCForm({ poId, onBack }) {
 
                         <td style={{ padding: '1.1rem 1.25rem', textAlign: 'center', verticalAlign: 'middle' }}>
                           <div style={{ fontWeight: 800, color: '#1e293b', fontSize: '0.95rem' }}>
-                            {item.quantity} {item.unit || 'pcs'}
+                            {fmtQty(item.quantity, item.unit || 'pcs')} {item.unit || 'pcs'}
                           </div>
                           <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 600, marginTop: '2px' }}>
                             Ordered
@@ -888,7 +989,7 @@ function QCForm({ poId, onBack }) {
 
                         <td style={{ padding: '1.1rem 1.25rem', textAlign: 'center', verticalAlign: 'middle' }}>
                           <div style={{ fontWeight: 800, color: '#059669', fontSize: '0.95rem' }}>
-                            {passedTotal} {item.unit || 'pcs'}
+                            {fmtQty(passedTotal, item.unit || 'pcs')} {item.unit || 'pcs'}
                           </div>
                           <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 600, marginTop: '2px' }}>
                             Passed
@@ -897,7 +998,7 @@ function QCForm({ poId, onBack }) {
 
                         <td style={{ padding: '1.1rem 1.25rem', textAlign: 'center', verticalAlign: 'middle' }}>
                           <div style={{ fontWeight: 800, color: '#dc2626', fontSize: '0.95rem' }}>
-                            {rejectedTotal} {item.unit || 'pcs'}
+                            {fmtQty(rejectedTotal, item.unit || 'pcs')} {item.unit || 'pcs'}
                           </div>
                           <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 600, marginTop: '2px' }}>
                             Rejected
@@ -906,7 +1007,7 @@ function QCForm({ poId, onBack }) {
 
                         <td style={{ padding: '1.1rem 1.25rem', textAlign: 'center', verticalAlign: 'middle' }}>
                           <div style={{ fontWeight: 800, color: remaining > 0 ? '#ea580c' : '#059669', fontSize: '0.95rem' }}>
-                            {remaining} {item.unit || 'pcs'}
+                            {fmtQty(remaining, item.unit || 'pcs')} {item.unit || 'pcs'}
                           </div>
                           <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 600, marginTop: '2px' }}>
                             Outstanding
@@ -935,7 +1036,8 @@ function QCForm({ poId, onBack }) {
             const rejectedTotal = (item.defects || []).reduce((acc, d) => acc + parseFloat(d.quantity || 0), 0);
             const passedTotal = parseFloat(item.passed_quantity || 0);
             const ordered = parseFloat(item.quantity || 0);
-            const remaining = Math.max(0, ordered - passedTotal - rejectedTotal);
+            const remaining = Math.max(0, ordered - passedTotal);
+            const unitLabel = item.unit || 'pcs';
 
             return (
               <div key={item.id} className="po-mobile-card" style={{ display: 'flex', flexDirection: 'column', padding: '1.25rem', gap: '1rem', marginBottom: '1rem', border: '1px solid #e2e8f0', borderRadius: '16px', backgroundColor: '#ffffff' }}>
@@ -946,7 +1048,7 @@ function QCForm({ poId, onBack }) {
                      </div>
                      <div>
                        <div style={{ fontWeight: 800, color: '#1e293b', fontSize: '0.95rem', marginBottom: '0.2rem' }}>{item.description}</div>
-                       <div style={{ color: '#64748b', fontSize: '0.82rem' }}>Rem: {remaining > 0 ? remaining : 0} {item.unit || 'pcs'}</div>
+                       <div style={{ color: '#64748b', fontSize: '0.82rem' }}>Rem: {fmtQty(remaining, unitLabel)} {unitLabel}</div>
                      </div>
                    </div>
                 </div>
@@ -955,19 +1057,19 @@ function QCForm({ poId, onBack }) {
                 <div className="po-mobile-qty-grid">
                    <div className="po-mobile-qty-item">
                      <div style={{ fontSize: '0.7rem', color: '#94a3b8', fontWeight: 700, marginBottom: '0.2rem', textTransform: 'uppercase' }}>Ordered</div>
-                     <div style={{ fontSize: '0.92rem', fontWeight: 800, color: '#1e293b' }}>{item.quantity} {item.unit || 'pcs'}</div>
+                     <div style={{ fontSize: '0.92rem', fontWeight: 800, color: '#1e293b' }}>{fmtQty(item.quantity, unitLabel)} {unitLabel}</div>
                    </div>
                    <div className="po-mobile-qty-item">
                      <div style={{ fontSize: '0.7rem', color: '#94a3b8', fontWeight: 700, marginBottom: '0.2rem', textTransform: 'uppercase' }}>Passed</div>
-                     <div style={{ fontSize: '0.92rem', fontWeight: 800, color: '#059669' }}>{passedTotal} {item.unit || 'pcs'}</div>
+                     <div style={{ fontSize: '0.92rem', fontWeight: 800, color: '#059669' }}>{fmtQty(passedTotal, unitLabel)} {unitLabel}</div>
                    </div>
                    <div className="po-mobile-qty-item">
                      <div style={{ fontSize: '0.7rem', color: '#94a3b8', fontWeight: 700, marginBottom: '0.2rem', textTransform: 'uppercase' }}>Rejected</div>
-                     <div style={{ fontSize: '0.92rem', fontWeight: 800, color: '#dc2626' }}>{rejectedTotal} {item.unit || 'pcs'}</div>
+                     <div style={{ fontSize: '0.92rem', fontWeight: 800, color: '#dc2626' }}>{fmtQty(rejectedTotal, unitLabel)} {unitLabel}</div>
                    </div>
                    <div className="po-mobile-qty-item">
                      <div style={{ fontSize: '0.7rem', color: '#94a3b8', fontWeight: 700, marginBottom: '0.2rem', textTransform: 'uppercase' }}>Outstanding</div>
-                     <div style={{ fontSize: '0.92rem', fontWeight: 800, color: remaining > 0 ? '#ea580c' : '#059669' }}>{remaining} {item.unit || 'pcs'}</div>
+                     <div style={{ fontSize: '0.92rem', fontWeight: 800, color: remaining > 0 ? '#ea580c' : '#059669' }}>{fmtQty(remaining, unitLabel)} {unitLabel}</div>
                    </div>
                 </div>
 
@@ -1084,10 +1186,10 @@ function QCForm({ poId, onBack }) {
                             {rcpt.po_item_description || 'Raw Material Item'}
                           </td>
                           <td style={{ padding: '8px', textAlign: 'right', fontWeight: 800, color: '#16a34a' }}>
-                            {rcpt.passed_qty} {rcpt.po_item_unit || 'pcs'}
+                            {fmtQty(rcpt.passed_qty, rcpt.po_item_unit || 'pcs')} {rcpt.po_item_unit || 'pcs'}
                           </td>
                           <td style={{ padding: '8px', textAlign: 'right', fontWeight: 800, color: rcpt.rejected_qty > 0 ? '#dc2626' : '#64748b' }}>
-                            {rcpt.rejected_qty} {rcpt.po_item_unit || 'pcs'}
+                            {fmtQty(rcpt.rejected_qty, rcpt.po_item_unit || 'pcs')} {rcpt.po_item_unit || 'pcs'}
                           </td>
                         </tr>
                       ))}
@@ -1182,6 +1284,7 @@ export default function GateEntry() {
   }, [searchTerm]);
 
   const [loading, setLoading] = useState(true);
+  const [listError, setListError] = useState('');
 
   // Pagination & Ordering
   const [currentPage, setCurrentPage] = useState(() => {
@@ -1204,6 +1307,7 @@ export default function GateEntry() {
 
   const fetchPOs = useCallback(() => {
     setLoading(true);
+    setListError('');
     const params = { page: currentPage, page_size: 50, ordering: ordering };
     if (debouncedSearch) params.search = debouncedSearch;
 
@@ -1217,7 +1321,10 @@ export default function GateEntry() {
           setTotalPages(1);
         }
       })
-      .catch(err => console.error(err))
+      .catch(err => {
+        console.error(err);
+        setListError(extractApiErrorMessage(err, 'Failed to load Gate Entry Purchase Orders.'));
+      })
       .finally(() => setLoading(false));
   }, [currentPage, ordering, debouncedSearch]);
 
@@ -1240,7 +1347,7 @@ export default function GateEntry() {
       setScanResult(res.data);
     } catch (err) {
       console.error("Scan lookup error:", err);
-      alert(`Error verifying code '${scannedCode}'. Please check server connection.`);
+      setListError(extractApiErrorMessage(err, `Error verifying code '${scannedCode}'.`));
     } finally {
       setScanningLookup(false);
     }
@@ -1447,6 +1554,17 @@ export default function GateEntry() {
       </div>
 
       {/* ── Stat Cards Grid (4 KPI Cards) ── */}
+      {listError && (
+        <div style={{ backgroundColor: '#fef2f2', border: '1.5px solid #fca5a5', borderRadius: '12px', padding: '0.9rem 1.15rem', marginBottom: '1.25rem', color: '#991b1b', fontSize: '0.88rem', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <AlertTriangle size={18} color="#dc2626" />
+            <span>{listError}</span>
+          </div>
+          <button type="button" onClick={() => setListError('')} style={{ background: 'none', border: 'none', color: '#991b1b', cursor: 'pointer' }}>
+            <X size={16} />
+          </button>
+        </div>
+      )}
       <div style={{
         display: 'grid',
         gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
@@ -1798,18 +1916,18 @@ export default function GateEntry() {
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', backgroundColor: '#f1f5f9', padding: '3px 8px', borderRadius: '6px', width: 'fit-content' }}>
                           <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#1e293b' }}>{itemsCount} {itemsCount === 1 ? 'item' : 'items'}</span>
                           {totalOrderedUnits > 0 && (
-                            <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 500 }}>({totalOrderedUnits} pcs)</span>
+                            <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 500 }}>({fmtQty(totalOrderedUnits)} pcs)</span>
                           )}
                         </div>
                         {totalOutstandingUnits === 0 && totalOrderedUnits > 0 ? (
                           <div style={{ fontSize: '0.74rem', color: '#059669', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '3px' }}>
                             <CheckCircle size={12} color="#059669" />
-                            <span>All {totalPassedUnits} pcs received (0 outstanding)</span>
+                            <span>All {fmtQty(totalPassedUnits)} pcs received (0 outstanding)</span>
                           </div>
                         ) : (
                           <div style={{ fontSize: '0.74rem', color: '#ea580c', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '3px' }}>
                             <Hourglass size={12} color="#ea580c" />
-                            <span>{totalOutstandingUnits} pcs outstanding ({totalPassedUnits} passed)</span>
+                            <span>{fmtQty(totalOutstandingUnits)} pcs outstanding ({fmtQty(totalPassedUnits)} passed)</span>
                           </div>
                         )}
                       </div>
@@ -1931,10 +2049,10 @@ export default function GateEntry() {
                         <div>
                           <div style={{ fontSize: '0.65rem', fontWeight: 700, color: '#4b5563', letterSpacing: '0.02em', marginBottom: '0.1rem' }}>ITEMS & ORDERED QTY</div>
                           <div style={{ fontSize: '0.85rem', fontWeight: 800, color: '#059669' }}>
-                            {mItemsCount} Line Item{mItemsCount !== 1 ? 's' : ''} ({mOrdered} Pcs)
+                            {mItemsCount} Line Item{mItemsCount !== 1 ? 's' : ''} ({fmtQty(mOrdered)} Pcs)
                           </div>
                           <div style={{ fontSize: '0.72rem', fontWeight: 600, color: mOutstanding === 0 ? '#059669' : '#ea580c', marginTop: '2px' }}>
-                            {mOutstanding === 0 ? `✓ All ${mPassed} pcs received` : `${mOutstanding} pcs outstanding`}
+                            {mOutstanding === 0 ? `✓ All ${fmtQty(mPassed)} pcs received` : `${fmtQty(mOutstanding)} pcs outstanding`}
                           </div>
                         </div>
                       </div>

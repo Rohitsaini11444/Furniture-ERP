@@ -1,11 +1,18 @@
-import React, { useState } from 'react';
-import { Truck, ArrowLeft, FileText, CheckCircle2, AlertTriangle, Package, Calendar, Camera } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { Truck, ArrowLeft, CheckCircle2, AlertTriangle, Package, Camera, X } from 'lucide-react';
 import api from '../api/axios';
-import { fmtQty } from '../utils/formatters';
+import {
+  fmtQty,
+  isWholeNumberUnit,
+  isWholeNumberValue,
+  blockDecimalKeyDown,
+  extractApiErrorMessage
+} from '../utils/formatters';
 
 export default function RecordInstallmentModal({ po, onClose, onSaved }) {
   const items = po?.items || [];
-  
+  const errorBannerRef = useRef(null);
+
   const [invoiceNo, setInvoiceNo] = useState('');
   const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().split('T')[0]);
   const [vehicleNo, setVehicleNo] = useState('');
@@ -13,6 +20,8 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [rowErrors, setRowErrors] = useState({});
 
   // Track passed_qty, rejected_qty, remark, defect_file for each line item by item id
   const [itemQuantities, setItemQuantities] = useState(() => {
@@ -23,7 +32,13 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
     return init;
   });
 
-  const handleQtyChange = (itemId, field, val) => {
+  useEffect(() => {
+    if (errorMsg && errorBannerRef.current) {
+      errorBannerRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [errorMsg]);
+
+  const handleQtyChange = (itemId, field, val, itemUnit = 'pcs') => {
     setItemQuantities(prev => ({
       ...prev,
       [itemId]: {
@@ -31,15 +46,46 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
         [field]: val
       }
     }));
+
+    if (field === 'passed' || field === 'rejected') {
+      const wholeOnly = isWholeNumberUnit(itemUnit);
+      const trimmed = String(val ?? '').trim();
+      setRowErrors(prev => {
+        const current = { ...(prev[itemId] || {}) };
+        if (wholeOnly && trimmed !== '' && !isWholeNumberValue(trimmed)) {
+          const num = Number(trimmed);
+          const hint = Number.isFinite(num)
+            ? `Whole number only (e.g. ${Math.floor(num)} or ${Math.ceil(num)})`
+            : 'Whole number required (no decimals)';
+          current[field] = hint;
+        } else {
+          delete current[field];
+        }
+        const next = { ...prev };
+        if (Object.keys(current).length > 0) {
+          next[itemId] = current;
+        } else {
+          delete next[itemId];
+        }
+        return next;
+      });
+    }
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setErrorMsg('');
+    const nextFieldErrors = {};
+    const nextRowErrors = {};
+    const summaryMessages = [];
 
     if (!invoiceNo.trim()) {
-      setErrorMsg('Please enter Supplier Invoice / Delivery Challan Number.');
-      return;
+      nextFieldErrors.supplier_invoice_no = 'Supplier Invoice / Delivery Challan No. is required.';
+      summaryMessages.push('Please enter Supplier Invoice / Delivery Challan Number.');
+    }
+    if (!invoiceDate) {
+      nextFieldErrors.supplier_invoice_date = 'Invoice / Gate Receipt Date is required.';
+      summaryMessages.push('Please select Invoice / Gate Receipt Date.');
     }
 
     // Build payload array for items with > 0 quantity
@@ -48,23 +94,47 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
 
     for (const it of items) {
       const qState = itemQuantities[it.id] || {};
-      const passed = parseFloat(qState.passed || 0);
-      const rejected = parseFloat(qState.rejected || 0);
+      const rawPassed = String(qState.passed ?? '').trim();
+      const rawRejected = String(qState.rejected ?? '').trim();
+      const passed = rawPassed === '' ? 0 : Number(rawPassed);
+      const rejected = rawRejected === '' ? 0 : Number(rawRejected);
       const ordered = parseFloat(it.quantity || 0);
       const prevPassed = parseFloat(it.passed_quantity || 0);
       const remaining = Math.max(0, ordered - prevPassed);
+      const unitLabel = it.unit || 'pcs';
+      const wholeOnly = isWholeNumberUnit(unitLabel);
+      const rErr = {};
 
-      if (passed < 0 || rejected < 0) {
-        setErrorMsg(`Quantities cannot be negative for ${it.description}.`);
-        return;
+      if (rawPassed !== '' && (!Number.isFinite(passed) || passed < 0)) {
+        rErr.passed = 'Must be a valid non-negative number.';
+        summaryMessages.push(`Passed quantity is invalid for ${it.description}.`);
+      } else if (wholeOnly && rawPassed !== '' && !isWholeNumberValue(rawPassed)) {
+        const floorVal = Math.floor(passed);
+        const msg = `Cannot enter decimal (${rawPassed}) for ${unitLabel}. Enter whole number (e.g. ${floorVal} or ${floorVal + 1}).`;
+        rErr.passed = msg;
+        summaryMessages.push(`${it.description}: Passed Qty ${msg}`);
       }
 
-      if (passed + rejected > remaining + 0.001) {
-        setErrorMsg(`Total received pcs (${passed + rejected}) exceeds outstanding balance (${remaining}) for ${it.description}.`);
-        return;
+      if (rawRejected !== '' && (!Number.isFinite(rejected) || rejected < 0)) {
+        rErr.rejected = 'Must be a valid non-negative number.';
+        summaryMessages.push(`Rejected quantity is invalid for ${it.description}.`);
+      } else if (wholeOnly && rawRejected !== '' && !isWholeNumberValue(rawRejected)) {
+        const floorVal = Math.floor(rejected);
+        const msg = `Cannot enter decimal (${rawRejected}) for ${unitLabel}. Enter whole number (e.g. ${floorVal} or ${floorVal + 1}).`;
+        rErr.rejected = msg;
+        summaryMessages.push(`${it.description}: Rejected Qty ${msg}`);
       }
 
-      if (passed > 0 || rejected > 0) {
+      if (!rErr.passed && !rErr.rejected && (passed + rejected > remaining + 0.0001)) {
+        const remDisplay = fmtQty(remaining, unitLabel);
+        const msg = `Total (${fmtQty(passed + rejected, unitLabel)}) exceeds outstanding balance (${remDisplay} ${unitLabel}).`;
+        rErr.passed = msg;
+        summaryMessages.push(`${it.description}: ${msg}`);
+      }
+
+      if (Object.keys(rErr).length > 0) {
+        nextRowErrors[it.id] = rErr;
+      } else if (passed > 0 || rejected > 0) {
         payloadItems.push({
           po_item: it.id,
           passed_qty: passed,
@@ -75,11 +145,22 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
       }
     }
 
+    if (Object.keys(nextFieldErrors).length > 0 || Object.keys(nextRowErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+      setRowErrors(nextRowErrors);
+      setErrorMsg(summaryMessages.join('\n'));
+      return;
+    }
+
     if (payloadItems.length === 0 || totalBatchPcs <= 0) {
+      setFieldErrors({});
+      setRowErrors({});
       setErrorMsg('Please enter passed or rejected quantities for at least one item.');
       return;
     }
 
+    setFieldErrors({});
+    setRowErrors({});
     setSaving(true);
 
     try {
@@ -106,8 +187,34 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
 
       onSaved(res.data);
     } catch (err) {
-      console.error(err);
-      setErrorMsg(err.response?.data?.detail || 'Failed to save delivery installment.');
+      console.error('Receive installment error:', err);
+      const data = err.response?.data;
+      if (data && typeof data === 'object') {
+        const apiFieldErrs = {};
+        ['supplier_invoice_no', 'supplier_invoice_date', 'vehicle_no', 'driver_contact', 'receipt_date'].forEach(k => {
+          if (data[k]) {
+            apiFieldErrs[k] = Array.isArray(data[k]) ? data[k].join(' ') : String(data[k]);
+          }
+        });
+        if (Object.keys(apiFieldErrs).length > 0) {
+          setFieldErrors(apiFieldErrs);
+        }
+
+        if (Array.isArray(data.item_errors) && data.item_errors.length > 0) {
+          const apiRowErrs = {};
+          data.item_errors.forEach(itemErr => {
+            if (itemErr?.po_item) {
+              apiRowErrs[itemErr.po_item] = {
+                ...(itemErr.passed_qty ? { passed: itemErr.passed_qty } : {}),
+                ...(itemErr.rejected_qty ? { rejected: itemErr.rejected_qty } : {}),
+                ...(!itemErr.passed_qty && !itemErr.rejected_qty && itemErr.message ? { passed: itemErr.message } : {})
+              };
+            }
+          });
+          setRowErrors(apiRowErrs);
+        }
+      }
+      setErrorMsg(extractApiErrorMessage(err, 'Failed to save delivery installment.'));
     } finally {
       setSaving(false);
     }
@@ -184,24 +291,43 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
       </div>
 
       {/* Form Container */}
-      <form onSubmit={handleSubmit}>
+      <form onSubmit={handleSubmit} noValidate>
         
         {errorMsg && (
-          <div style={{
-            backgroundColor: '#fef2f2',
-            border: '1.5px solid #fca5a5',
-            borderRadius: '12px',
-            padding: '1rem 1.25rem',
-            marginBottom: '1.5rem',
-            color: '#991b1b',
-            fontSize: '0.9rem',
-            fontWeight: 700,
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.65rem'
-          }}>
-            <AlertTriangle size={20} color="#dc2626" style={{ flexShrink: 0 }} />
-            <span>{errorMsg}</span>
+          <div
+            ref={errorBannerRef}
+            role="alert"
+            style={{
+              backgroundColor: '#fef2f2',
+              border: '1.5px solid #fca5a5',
+              borderRadius: '12px',
+              padding: '1rem 1.25rem',
+              marginBottom: '1.5rem',
+              color: '#991b1b',
+              fontSize: '0.9rem',
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'flex-start',
+              justifyContent: 'space-between',
+              gap: '0.75rem',
+              whiteSpace: 'pre-line'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.65rem' }}>
+              <AlertTriangle size={20} color="#dc2626" style={{ flexShrink: 0, marginTop: '2px' }} />
+              <div>
+                <div style={{ fontSize: '0.95rem', fontWeight: 800, marginBottom: '2px' }}>Validation / API Error:</div>
+                <div style={{ fontWeight: 600, lineHeight: 1.45 }}>{errorMsg}</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setErrorMsg('')}
+              aria-label="Dismiss error"
+              style={{ background: 'none', border: 'none', color: '#991b1b', cursor: 'pointer', padding: '2px' }}
+            >
+              <X size={18} />
+            </button>
           </div>
         )}
 
@@ -221,7 +347,7 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1.25rem' }}>
             <div className="form-group">
-              <label className="form-label" style={{ fontWeight: 700, fontSize: '0.88rem' }}>
+              <label className="form-label" style={{ fontWeight: 700, fontSize: '0.88rem', color: fieldErrors.supplier_invoice_no ? '#dc2626' : undefined }}>
                 Supplier Invoice / Delivery Challan No. *
               </label>
               <input
@@ -229,24 +355,54 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
                 type="text"
                 placeholder="e.g. INV-2026-101"
                 className="form-input"
-                style={{ padding: '0.65rem 0.85rem', fontSize: '0.92rem' }}
+                style={{
+                  padding: '0.65rem 0.85rem',
+                  fontSize: '0.92rem',
+                  borderColor: fieldErrors.supplier_invoice_no ? '#dc2626' : undefined,
+                  backgroundColor: fieldErrors.supplier_invoice_no ? '#fff5f5' : undefined
+                }}
                 value={invoiceNo}
-                onChange={e => setInvoiceNo(e.target.value)}
+                onChange={e => {
+                  setInvoiceNo(e.target.value);
+                  if (fieldErrors.supplier_invoice_no) {
+                    setFieldErrors(prev => ({ ...prev, supplier_invoice_no: undefined }));
+                  }
+                }}
               />
+              {fieldErrors.supplier_invoice_no && (
+                <div style={{ color: '#dc2626', fontSize: '0.76rem', fontWeight: 600, marginTop: '4px' }}>
+                  {fieldErrors.supplier_invoice_no}
+                </div>
+              )}
             </div>
 
             <div className="form-group">
-              <label className="form-label" style={{ fontWeight: 700, fontSize: '0.88rem' }}>
+              <label className="form-label" style={{ fontWeight: 700, fontSize: '0.88rem', color: fieldErrors.supplier_invoice_date ? '#dc2626' : undefined }}>
                 Invoice / Gate Receipt Date *
               </label>
               <input
                 required
                 type="date"
                 className="form-input"
-                style={{ padding: '0.65rem 0.85rem', fontSize: '0.92rem' }}
+                style={{
+                  padding: '0.65rem 0.85rem',
+                  fontSize: '0.92rem',
+                  borderColor: fieldErrors.supplier_invoice_date ? '#dc2626' : undefined,
+                  backgroundColor: fieldErrors.supplier_invoice_date ? '#fff5f5' : undefined
+                }}
                 value={invoiceDate}
-                onChange={e => setInvoiceDate(e.target.value)}
+                onChange={e => {
+                  setInvoiceDate(e.target.value);
+                  if (fieldErrors.supplier_invoice_date) {
+                    setFieldErrors(prev => ({ ...prev, supplier_invoice_date: undefined }));
+                  }
+                }}
               />
+              {fieldErrors.supplier_invoice_date && (
+                <div style={{ color: '#dc2626', fontSize: '0.76rem', fontWeight: 600, marginTop: '4px' }}>
+                  {fieldErrors.supplier_invoice_date}
+                </div>
+              )}
             </div>
 
             <div className="form-group">
@@ -310,7 +466,7 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
               <span>2. PO LINE ITEMS (ENTER RECEIVED PCS FOR THIS SHIPMENT)</span>
             </span>
             <span style={{ fontSize: '0.82rem', color: '#64748b', fontWeight: 600 }}>
-              Enter passed or rejected quantity per item
+              Enter whole numbers for pcs/nos/set items
             </span>
           </h3>
 
@@ -323,22 +479,26 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
                   <th style={{ padding: '12px 14px', textAlign: 'right' }}>ORDERED</th>
                   <th style={{ padding: '12px 14px', textAlign: 'right' }}>PREV PASSED</th>
                   <th style={{ padding: '12px 14px', textAlign: 'right' }}>OUTSTANDING</th>
-                  <th style={{ padding: '12px 14px', textAlign: 'center', width: '160px', backgroundColor: '#ecfdf5', color: '#047857' }}>
+                  <th style={{ padding: '12px 14px', textAlign: 'center', width: '175px', backgroundColor: '#ecfdf5', color: '#047857' }}>
                     PASSED (THIS SHIPMENT)
                   </th>
-                  <th style={{ padding: '12px 14px', textAlign: 'center', width: '160px', backgroundColor: '#fef2f2', color: '#b91c1c' }}>
+                  <th style={{ padding: '12px 14px', textAlign: 'center', width: '175px', backgroundColor: '#fef2f2', color: '#b91c1c' }}>
                     REJECTED (THIS SHIPMENT)
                   </th>
                 </tr>
               </thead>
               <tbody>
                 {items.map((it, idx) => {
+                  const unitLabel = it.unit || 'pcs';
+                  const wholeOnly = isWholeNumberUnit(unitLabel);
+                  const stepVal = wholeOnly ? '1' : (['kg', 'kgs'].includes(unitLabel.toLowerCase().trim()) ? '0.001' : '0.01');
                   const ordered = parseFloat(it.quantity || 0);
                   const prevPassed = parseFloat(it.passed_quantity || 0);
                   const remaining = Math.max(0, ordered - prevPassed);
                   const isCompleted = remaining <= 0;
                   const qState = itemQuantities[it.id] || { passed: '', rejected: '', remark: '', defect_file: null };
                   const isRejected = parseFloat(qState.rejected || 0) > 0;
+                  const rErr = rowErrors[it.id] || {};
 
                   return (
                     <React.Fragment key={it.id || idx}>
@@ -355,21 +515,21 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
                           {it.unit && <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>Unit: {it.unit}</div>}
                         </td>
                         <td style={{ padding: '14px', textAlign: 'right', fontWeight: 700 }}>
-                          {fmtQty(ordered)} {it.unit || 'pcs'}
+                          {fmtQty(ordered, unitLabel)} {unitLabel}
                         </td>
                         <td style={{ padding: '14px', textAlign: 'right', color: '#16a34a', fontWeight: 700 }}>
-                          {fmtQty(prevPassed)} {it.unit || 'pcs'}
+                          {fmtQty(prevPassed, unitLabel)} {unitLabel}
                         </td>
                         <td style={{ padding: '14px', textAlign: 'right', fontWeight: 800, color: remaining > 0 ? '#ea580c' : '#16a34a' }}>
-                          {fmtQty(remaining)} {it.unit || 'pcs'}
+                          {fmtQty(remaining, unitLabel)} {unitLabel}
                         </td>
 
                         {/* Passed Input */}
-                        <td style={{ padding: '10px 14px', textAlign: 'center', backgroundColor: '#f0fdf4' }}>
+                        <td style={{ padding: '10px 14px', textAlign: 'center', backgroundColor: rErr.passed ? '#fef2f2' : '#f0fdf4', verticalAlign: 'top' }}>
                           <input
                             type="number"
                             min="0"
-                            step="0.01"
+                            step={stepVal}
                             max={remaining}
                             disabled={isCompleted}
                             placeholder="0"
@@ -377,24 +537,30 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
                               width: '100%',
                               padding: '8px 10px',
                               borderRadius: '8px',
-                              border: '2px solid #86efac',
+                              border: `2px solid ${rErr.passed ? '#dc2626' : '#86efac'}`,
                               textAlign: 'center',
                               fontWeight: 800,
-                              color: '#15803d',
+                              color: rErr.passed ? '#dc2626' : '#15803d',
                               fontSize: '0.95rem',
                               backgroundColor: '#ffffff'
                             }}
                             value={qState.passed}
-                            onChange={e => handleQtyChange(it.id, 'passed', e.target.value)}
+                            onKeyDown={e => blockDecimalKeyDown(e, unitLabel)}
+                            onChange={e => handleQtyChange(it.id, 'passed', e.target.value, unitLabel)}
                           />
+                          {rErr.passed && (
+                            <div style={{ color: '#dc2626', fontSize: '0.72rem', fontWeight: 700, marginTop: '4px', lineHeight: 1.25 }}>
+                              {rErr.passed}
+                            </div>
+                          )}
                         </td>
 
                         {/* Rejected Input */}
-                        <td style={{ padding: '10px 14px', textAlign: 'center', backgroundColor: '#fef2f2' }}>
+                        <td style={{ padding: '10px 14px', textAlign: 'center', backgroundColor: '#fef2f2', verticalAlign: 'top' }}>
                           <input
                             type="number"
                             min="0"
-                            step="0.01"
+                            step={stepVal}
                             max={remaining}
                             disabled={isCompleted}
                             placeholder="0"
@@ -402,7 +568,7 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
                               width: '100%',
                               padding: '8px 10px',
                               borderRadius: '8px',
-                              border: '2px solid #fca5a5',
+                              border: `2px solid ${rErr.rejected ? '#dc2626' : '#fca5a5'}`,
                               textAlign: 'center',
                               fontWeight: 800,
                               color: '#b91c1c',
@@ -410,8 +576,14 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
                               backgroundColor: '#ffffff'
                             }}
                             value={qState.rejected}
-                            onChange={e => handleQtyChange(it.id, 'rejected', e.target.value)}
+                            onKeyDown={e => blockDecimalKeyDown(e, unitLabel)}
+                            onChange={e => handleQtyChange(it.id, 'rejected', e.target.value, unitLabel)}
                           />
+                          {rErr.rejected && (
+                            <div style={{ color: '#dc2626', fontSize: '0.72rem', fontWeight: 700, marginTop: '4px', lineHeight: 1.25 }}>
+                              {rErr.rejected}
+                            </div>
+                          )}
                         </td>
                       </tr>
 
@@ -431,7 +603,7 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
                                   className="form-input"
                                   style={{ fontSize: '0.88rem', padding: '7px 10px', borderColor: '#fca5a5', backgroundColor: '#ffffff' }}
                                   value={qState.remark || ''}
-                                  onChange={e => handleQtyChange(it.id, 'remark', e.target.value)}
+                                  onChange={e => handleQtyChange(it.id, 'remark', e.target.value, unitLabel)}
                                 />
                               </div>
 
@@ -446,7 +618,7 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
                                   style={{ fontSize: '0.82rem', padding: '4px 0' }}
                                   onChange={e => {
                                     const file = e.target.files[0];
-                                    if (file) handleQtyChange(it.id, 'defect_file', file);
+                                    if (file) handleQtyChange(it.id, 'defect_file', file, unitLabel);
                                   }}
                                 />
                                 {qState.defect_file && (
@@ -474,11 +646,19 @@ export default function RecordInstallmentModal({ po, onClose, onSaved }) {
           border: '1px solid #e2e8f0',
           padding: '1.25rem 1.75rem',
           display: 'flex',
-          justify: 'flex-end',
+          justifyContent: 'flex-end',
           alignItems: 'center',
           gap: '1rem',
+          flexWrap: 'wrap',
           boxShadow: '0 4px 20px -2px rgba(0, 0, 0, 0.03)'
         }}>
+          {errorMsg && (
+            <div style={{ marginRight: 'auto', color: '#dc2626', fontSize: '0.84rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <AlertTriangle size={16} />
+              <span>Please fix the error(s) highlighted above before saving.</span>
+            </div>
+          )}
+
           <button
             type="button"
             className="btn-secondary"

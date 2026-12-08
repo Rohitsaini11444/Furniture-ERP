@@ -791,3 +791,164 @@ class BuyerPIExportTests(APITestCase):
         # Total pcs on row 15 column 28 should be 100
         self.assertEqual(ws.cell(row=15, column=28).value, 100)
 
+
+class SampleInwardIntegerValidationTests(APITestCase):
+    """
+    Ensure countable/sample PO items and Gate Inward endpoints reject decimal quantities
+    atomically while returning descriptive API errors.
+    """
+
+    def setUp(self):
+        from erp.models import Supplier, SupplierPO, SupplierPOItem
+        self.admin = User.objects.create_user(
+            username='admin_gate_inward_test',
+            password='testpassword123',
+            role=RoleChoices.ADMIN
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        self.supplier = Supplier.objects.create(name='BASAWA ENT.')
+        self.po = SupplierPO.objects.create(
+            po_number='PO-TEST-99',
+            po_date='2026-12-08',
+            supplier=self.supplier,
+        )
+        self.item_pcs_1 = SupplierPOItem.objects.create(
+            supplier_po=self.po,
+            description='2508-037 - ALAN - BIBLIOTHEQUE',
+            quantity=Decimal('20.00'),
+            unit='pcs',
+            rate=Decimal('100.00'),
+        )
+        self.item_pcs_2 = SupplierPOItem.objects.create(
+            supplier_po=self.po,
+            description='2510-094 - Black - KFIR - CONSOLE 2T PLATEAU MARBRE NOIR',
+            quantity=Decimal('100.00'),
+            unit='pcs',
+            rate=Decimal('250.00'),
+        )
+        self.item_mtr = SupplierPOItem.objects.create(
+            supplier_po=self.po,
+            description='Natural Jute Fabric',
+            quantity=Decimal('50.50'),
+            unit='mtr',
+            rate=Decimal('80.00'),
+        )
+
+    def test_receive_installment_rejects_decimal_for_pcs_atomically(self):
+        from erp.models import GateInwardReceipt, StockItem
+        url = reverse('supplier-po-receive-installment', args=[self.po.id])
+        payload = {
+            'supplier_invoice_no': 'INV-123',
+            'supplier_invoice_date': '2026-12-08',
+            'receipt_date': '2026-12-08',
+            'items': [
+                {'po_item': str(self.item_pcs_1.id), 'passed_qty': 8, 'rejected_qty': 0, 'remark': ''},
+                {'po_item': str(self.item_pcs_2.id), 'passed_qty': 79.96, 'rejected_qty': 0, 'remark': ''},
+            ]
+        }
+        res = self.client.post(url, payload, format='json')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('cannot be in decimals', res.data.get('detail', ''))
+        self.assertEqual(len(res.data.get('item_errors', [])), 1)
+        self.assertEqual(res.data['item_errors'][0]['po_item'], str(self.item_pcs_2.id))
+
+        # Verify atomic rollback: item_pcs_1 must NOT have been partially saved
+        self.item_pcs_1.refresh_from_db()
+        self.item_pcs_2.refresh_from_db()
+        self.assertEqual(self.item_pcs_1.passed_quantity, Decimal('0.00'))
+        self.assertEqual(self.item_pcs_2.passed_quantity, Decimal('0.00'))
+        self.assertEqual(GateInwardReceipt.objects.filter(supplier_po=self.po).count(), 0)
+        self.assertEqual(StockItem.objects.filter(po_item__in=[self.item_pcs_1, self.item_pcs_2]).count(), 0)
+
+    def test_receive_installment_rejects_decimal_rejected_qty_and_exceeding_balance(self):
+        url = reverse('supplier-po-receive-installment', args=[self.po.id])
+        res_rej = self.client.post(url, {
+            'supplier_invoice_no': 'INV-124',
+            'items': [{'po_item': str(self.item_pcs_2.id), 'passed_qty': 10, 'rejected_qty': 3.5, 'remark': 'crack'}]
+        }, format='json')
+        self.assertEqual(res_rej.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('cannot be in decimals', res_rej.data.get('detail', ''))
+
+        res_over = self.client.post(url, {
+            'supplier_invoice_no': 'INV-125',
+            'items': [{'po_item': str(self.item_pcs_1.id), 'passed_qty': 21, 'rejected_qty': 0, 'remark': ''}]
+        }, format='json')
+        self.assertEqual(res_over.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('exceeds outstanding balance', res_over.data.get('detail', ''))
+
+    def test_receive_installment_accepts_integers_for_pcs_and_decimals_for_mtr(self):
+        from erp.models import GateInwardReceipt
+        url = reverse('supplier-po-receive-installment', args=[self.po.id])
+        res = self.client.post(url, {
+            'supplier_invoice_no': 'INV-126',
+            'supplier_invoice_date': '2026-12-08',
+            'receipt_date': '2026-12-08',
+            'items': [
+                {'po_item': str(self.item_pcs_2.id), 'passed_qty': 79, 'rejected_qty': 1, 'remark': 'edge chip'},
+                {'po_item': str(self.item_mtr.id), 'passed_qty': 25.5, 'rejected_qty': 0, 'remark': ''},
+            ]
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(GateInwardReceipt.objects.filter(supplier_po=self.po).count(), 2)
+        self.item_pcs_2.refresh_from_db()
+        self.item_mtr.refresh_from_db()
+        self.assertEqual(self.item_pcs_2.passed_quantity, Decimal('79.00'))
+        self.assertEqual(self.item_mtr.passed_quantity, Decimal('25.50'))
+
+    def test_receive_qc_gate_receipt_defect_and_po_creation_integer_rules(self):
+        # receive-qc
+        qc_url = reverse('supplier-po-item-receive-qc', args=[self.item_pcs_1.id])
+        res_qc_bad = self.client.post(qc_url, {'passed_qty': 5.25}, format='json')
+        self.assertEqual(res_qc_bad.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('cannot be in decimals', res_qc_bad.data.get('detail', ''))
+
+        res_qc_ok = self.client.post(qc_url, {'passed_qty': 5}, format='json')
+        self.assertEqual(res_qc_ok.status_code, status.HTTP_200_OK)
+
+        # gate-inward-receipts direct create
+        grn_url = reverse('gate-inward-receipt-list')
+        res_grn_bad = self.client.post(grn_url, {'po_item': str(self.item_pcs_1.id), 'passed_qty': 2.5}, format='json')
+        self.assertEqual(res_grn_bad.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('cannot be in decimals', res_grn_bad.data.get('detail', ''))
+
+        # supplier-po-defects create
+        defect_url = reverse('supplier-po-defect-list')
+        res_def_bad = self.client.post(defect_url, {
+            'po_item': str(self.item_pcs_1.id),
+            'quantity': 1.5,
+            'remark': 'test'
+        }, format='json')
+        self.assertEqual(res_def_bad.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('quantity', res_def_bad.data)
+
+        # supplier-pos create with decimal pcs quantity
+        po_url = reverse('supplier-po-list')
+        res_po_bad = self.client.post(po_url, {
+            'po_number': 'PO-DEC-BAD',
+            'po_date': '2026-12-08',
+            'supplier': str(self.supplier.id),
+            'items': [{
+                'description': 'Test Console',
+                'quantity': '79.96',
+                'unit': 'pcs',
+                'rate': '100.00'
+            }]
+        }, format='json')
+        self.assertEqual(res_po_bad.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('items', res_po_bad.data)
+
+        res_po_ok = self.client.post(po_url, {
+            'po_number': 'PO-INT-OK',
+            'po_date': '2026-12-08',
+            'supplier': str(self.supplier.id),
+            'items': [{
+                'description': 'Test Console',
+                'quantity': '80',
+                'unit': 'pcs',
+                'rate': '100.00'
+            }]
+        }, format='json')
+        self.assertEqual(res_po_ok.status_code, status.HTTP_201_CREATED)
+
+

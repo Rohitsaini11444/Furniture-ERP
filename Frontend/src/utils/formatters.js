@@ -1,26 +1,141 @@
 /**
- * Strict Quantity Formatter according to Unit Rules:
- * - Pcs / Nos / Items / Pieces: Integer only (0 decimal places) -> 10 pcs
- * - Ft / Ft² / Mtr / Set: 2 decimal places (.00) -> 9.00 ft²
+ * Strict Quantity Formatter & Unit Validation Helpers:
+ * - Pcs / Nos / Items / Pieces / Set / Unit / Box / Pair: Integer only (0 decimal places) -> 10 pcs
+ * - Ft / Ft² / Mtr: 2 decimal places (.00) -> 9.00 ft²
  * - Kg / Kgs: 3 decimal places (.000) -> 12.500 kgs
  */
+export const WHOLE_NUMBER_UNITS = new Set([
+  'pcs', 'pc', 'piece', 'pieces',
+  'nos', 'no', 'no.',
+  'item', 'items',
+  'set', 'sets',
+  'unit', 'units',
+  'pair', 'pairs',
+  'box', 'boxes',
+  'ctn', 'ctns',
+]);
+
+export function isWholeNumberUnit(unit = 'pcs') {
+  const u = (unit || 'pcs').toLowerCase().trim();
+  if (!u) return true;
+  return WHOLE_NUMBER_UNITS.has(u);
+}
+
+export function isWholeNumberValue(val) {
+  if (val === null || val === undefined) return true;
+  const str = String(val).trim();
+  if (!str) return true;
+  const num = Number(str);
+  return Number.isFinite(num) && Number.isInteger(num);
+}
+
+export function normalizeQtyForInput(val, unit = 'pcs') {
+  if (val === null || val === undefined || val === '') return '';
+  const num = Number(val);
+  if (isWholeNumberUnit(unit) && Number.isFinite(num) && Number.isInteger(num)) {
+    return String(Math.trunc(num));
+  }
+  return String(val);
+}
+
+export function blockDecimalKeyDown(e, unit = 'pcs') {
+  if (!isWholeNumberUnit(unit)) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (['.', ',', 'e', 'E', '+', '-'].includes(e.key)) {
+    e.preventDefault();
+  }
+}
+
 export function fmtQty(qty, unit = 'pcs') {
-  if (qty === null || qty === undefined || isNaN(qty)) return '0';
+  if (qty === null || qty === undefined || qty === '' || isNaN(qty)) return '0';
   const val = parseFloat(qty);
   const u = (unit || '').toLowerCase().trim();
 
-  if (['pcs', 'pieces', 'nos', 'no', 'no.', 'item', 'items'].includes(u)) {
-    return Math.round(val).toLocaleString('en-IN');
+  if (isWholeNumberUnit(u)) {
+    if (Number.isInteger(val)) {
+      return val.toLocaleString('en-IN');
+    }
+    return val.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
   }
 
   if (['kg', 'kgs'].includes(u)) {
     return val.toLocaleString('en-IN', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
   }
 
-  // Default: 2 decimals for ft, ft², mtr, set, etc.
+  // Default: 2 decimals for ft, ft², mtr, etc.
   return val.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 export function fmtQtyWithUnit(qty, unit = 'pcs') {
   return `${fmtQty(qty, unit)} ${unit}`;
+}
+
+export function extractApiErrorMessage(err, fallbackMsg = 'Operation failed. Please try again.') {
+  if (!err || !err.response) {
+    return err?.message || 'Network or connection error occurred. Please try again.';
+  }
+  const data = err.response.data;
+  if (!data) {
+    return `${fallbackMsg} (Status ${err.response.status || 'Error'})`;
+  }
+  if (typeof data === 'string') {
+    if (data.trim().startsWith('<')) {
+      return `${fallbackMsg} (Server Error ${err.response.status || 500})`;
+    }
+    return data;
+  }
+  if (Array.isArray(data)) {
+    return data.map(item => (typeof item === 'string' ? item : JSON.stringify(item))).join('\n') || fallbackMsg;
+  }
+  if (typeof data === 'object') {
+    if (Array.isArray(data.item_errors) && data.item_errors.length > 0) {
+      const msgs = data.item_errors.map(e => e?.message).filter(Boolean);
+      if (msgs.length > 0) return msgs.join('\n');
+    }
+    if (data.detail) {
+      return Array.isArray(data.detail) ? data.detail.join('\n') : String(data.detail);
+    }
+    if (data.error) {
+      return Array.isArray(data.error) ? data.error.join('\n') : String(data.error);
+    }
+    if (data.message) {
+      return Array.isArray(data.message) ? data.message.join('\n') : String(data.message);
+    }
+    if (data.non_field_errors) {
+      return Array.isArray(data.non_field_errors) ? data.non_field_errors.join('\n') : String(data.non_field_errors);
+    }
+
+    const errorList = [];
+    for (const [key, val] of Object.entries(data)) {
+      if (key === 'items' && Array.isArray(val)) {
+        val.forEach((itemErr, idx) => {
+          if (typeof itemErr === 'object' && itemErr !== null) {
+            for (const [fName, fVal] of Object.entries(itemErr)) {
+              const msg = Array.isArray(fVal) ? fVal.join(' ') : String(fVal);
+              const label = fName === 'quantity' ? 'Quantity' : fName === 'rate' ? 'Rate' : fName === 'description' ? 'Description' : fName;
+              errorList.push(`Line Item #${idx + 1} (${label}): ${msg}`);
+            }
+          } else if (itemErr) {
+            errorList.push(`Line Item #${idx + 1}: ${Array.isArray(itemErr) ? itemErr.join(' ') : String(itemErr)}`);
+          }
+        });
+      } else if (key === 'errors' && typeof val === 'object' && val !== null) {
+        for (const [subKey, subVal] of Object.entries(val)) {
+          const msg = Array.isArray(subVal) ? subVal.join(' ') : String(subVal);
+          errorList.push(`${subKey}: ${msg}`);
+        }
+      } else {
+        const msg = Array.isArray(val) ? val.join(' ') : (typeof val === 'object' && val !== null ? JSON.stringify(val) : String(val));
+        const label = key === 'po_number' ? 'PO Number'
+          : key === 'po_date' ? 'PO Date'
+          : key === 'due_date' ? 'Due Date'
+          : key === 'supplier' ? 'Supplier'
+          : key === 'supplier_invoice_no' ? 'Supplier Invoice No.'
+          : key;
+        errorList.push(`${label}: ${msg}`);
+      }
+    }
+    return errorList.join('\n') || fallbackMsg;
+  }
+  return fallbackMsg;
 }
