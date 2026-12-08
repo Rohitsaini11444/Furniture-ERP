@@ -782,6 +782,117 @@
       'user': ['account', 'login', 'contractor', 'permission', 'groups', 'auth', 'user sessions']
     };
 
+    function normalizeSearchText(str) {
+      return (str || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    }
+
+    function extractLinkLabel(link) {
+      if (!link) return '';
+      const textEl = link.querySelector('p') || link;
+      return normalizeSearchText(textEl.textContent);
+    }
+
+    function buildSearchTerms(label) {
+      let searchTerms = [label];
+      Object.keys(KEYWORD_MAP).forEach(function(key) {
+        if (label.includes(key)) {
+          searchTerms = searchTerms.concat(KEYWORD_MAP[key]);
+        }
+      });
+      return normalizeSearchText(searchTerms.join(' '));
+    }
+
+    function countQueryOverlap(label, queryWords) {
+      if (!queryWords.length || !label) return 0;
+      const labelWords = label.split(' ');
+      let score = 0;
+      for (let i = 0; i < queryWords.length; i++) {
+        const qw = queryWords[i];
+        if (!qw) continue;
+        let best = 0;
+        for (let j = 0; j < labelWords.length; j++) {
+          const lw = labelWords[j];
+          if (lw === qw) {
+            best = 3;
+            break;
+          } else if (lw.startsWith(qw) || qw.startsWith(lw)) {
+            if (best < 2) best = 2;
+          } else if (lw.includes(qw)) {
+            if (best < 1) best = 1;
+          }
+        }
+        score += best;
+      }
+      return score;
+    }
+
+    function scoreMatch(label, terms, query, queryWords, origOrder) {
+      if (!query) {
+        return { tier: 0, pos: 0, overlap: 0, len: label.length, origOrder: origOrder };
+      }
+      if (label === query) {
+        return { tier: 0, pos: 0, overlap: 0, len: label.length, origOrder: origOrder };
+      }
+      if (label.startsWith(query)) {
+        return { tier: 1, pos: 0, overlap: 0, len: label.length, origOrder: origOrder };
+      }
+      const wordPos = (' ' + label).indexOf(' ' + query);
+      if (wordPos >= 0) {
+        return { tier: 2, pos: wordPos, overlap: 0, len: label.length, origOrder: origOrder };
+      }
+      const subPos = label.indexOf(query);
+      if (subPos >= 0) {
+        return { tier: 3, pos: subPos, overlap: 0, len: label.length, origOrder: origOrder };
+      }
+      if (queryWords.length > 1 && queryWords.every(function(w) { return label.includes(w); })) {
+        return { tier: 4, pos: 0, overlap: 0, len: label.length, origOrder: origOrder };
+      }
+      if (terms.includes(query)) {
+        return {
+          tier: 5,
+          pos: 0,
+          overlap: countQueryOverlap(label, queryWords),
+          len: label.length,
+          origOrder: origOrder
+        };
+      }
+      return null;
+    }
+
+    function compareMatch(a, b) {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      if ((a.tier === 2 || a.tier === 3) && a.pos !== b.pos) return a.pos - b.pos;
+      if (a.tier === 5 && a.overlap !== b.overlap) return b.overlap - a.overlap;
+      if (a.len !== b.len) return a.len - b.len;
+      return a.origOrder - b.origOrder;
+    }
+
+    function createItemRecord(el, origOrder) {
+      const link = el.querySelector('.nav-link');
+      const label = extractLinkLabel(link);
+      const terms = buildSearchTerms(label);
+      if (link) {
+        link.setAttribute('data-search-terms', terms);
+      }
+      return {
+        el: el,
+        link: link,
+        label: label,
+        terms: terms,
+        origOrder: origOrder,
+        match: null
+      };
+    }
+
+    function isCountableModel(item) {
+      if (!item.link || item.link.tagName !== 'A') return false;
+      return (
+        item.link.getAttribute('href') !== '#' &&
+        !item.link.classList.contains('disabled') &&
+        item.label !== 'dashboard'
+      );
+    }
+
     function initSidebarSearch() {
       const searchInput = document.getElementById('jazzmin-sidebar-search');
       const searchIcon = document.getElementById('jazzmin-search-icon');
@@ -791,23 +902,73 @@
 
       if (!searchInput || !nav) return;
 
-      const navLinks = nav.querySelectorAll('li.nav-item a.nav-link');
-      
-      navLinks.forEach(function(link) {
-        const text = link.innerText.trim().toLowerCase();
-        let searchTerms = [text];
-        
-        Object.keys(KEYWORD_MAP).forEach(function(key) {
-          if (text.includes(key)) {
-            searchTerms = searchTerms.concat(KEYWORD_MAP[key]);
-          }
-        });
-
-        link.setAttribute('data-search-terms', searchTerms.join(' '));
+      const directChildren = Array.from(nav.children);
+      const hasTreeviews = directChildren.some(function(ch) {
+        return ch.classList.contains('has-treeview');
       });
 
+      const leadingItems = [];
+      const sections = [];
+      let sectionIdx = 0;
+      let itemIdx = 0;
+
+      if (hasTreeviews) {
+        directChildren.forEach(function(ch) {
+          if (ch.classList.contains('has-treeview')) {
+            const listContainer = ch.querySelector('ul.nav-treeview');
+            const items = [];
+            if (listContainer) {
+              Array.from(listContainer.children).forEach(function(li) {
+                if (li.classList.contains('nav-item')) {
+                  items.push(createItemRecord(li, itemIdx++));
+                }
+              });
+            }
+            sections.push({
+              origOrder: sectionIdx++,
+              treeEl: ch,
+              origOpen: ch.classList.contains('menu-open'),
+              origActive: ch.classList.contains('active'),
+              headerEl: null,
+              listContainer: listContainer,
+              items: items,
+              bestMatch: null,
+              visibleCount: 0
+            });
+          } else if (ch.classList.contains('nav-item')) {
+            leadingItems.push(createItemRecord(ch, itemIdx++));
+          }
+        });
+      } else {
+        let currentSection = null;
+        directChildren.forEach(function(ch) {
+          if (ch.classList.contains('nav-header')) {
+            currentSection = {
+              origOrder: sectionIdx++,
+              treeEl: null,
+              origOpen: false,
+              origActive: false,
+              headerEl: ch,
+              listContainer: nav,
+              items: [],
+              bestMatch: null,
+              visibleCount: 0
+            };
+            sections.push(currentSection);
+          } else if (ch.classList.contains('nav-item')) {
+            const record = createItemRecord(ch, itemIdx++);
+            if (currentSection) {
+              currentSection.items.push(record);
+            } else {
+              leadingItems.push(record);
+            }
+          }
+        });
+      }
+
       searchInput.addEventListener('input', function() {
-        const query = this.value.trim().toLowerCase();
+        const query = normalizeSearchText(this.value);
+        const queryWords = query ? query.split(' ').filter(Boolean) : [];
 
         if (query.length > 0) {
           sessionStorage.setItem('django_admin_sidebar_query', query);
@@ -822,57 +983,112 @@
 
         let count = 0;
 
-        const navItems = nav.querySelectorAll('li.nav-item');
-        navItems.forEach(function(item) {
-          const link = item.querySelector('a.nav-link');
-          if (!link) return;
-
-          const text = link.innerText.trim().toLowerCase();
-          if (!link.getAttribute('data-search-terms')) {
-            link.setAttribute('data-search-terms', text);
-          }
-
-          const terms = (link.getAttribute('data-search-terms') || text).toLowerCase();
-
-          if (query === '' || terms.includes(query)) {
-            item.style.display = '';
-            
-            // If item is inside a treeview sub-menu, open parent
-            const parentTree = item.closest('ul.nav-treeview');
-            if (parentTree && query !== '') {
-              parentTree.style.display = 'block';
-              const parentHeader = item.closest('li.has-treeview');
-              if (parentHeader) {
-                parentHeader.style.display = '';
-                parentHeader.classList.add('menu-open', 'active');
-              }
-            }
-            if (link.getAttribute('href') !== '#' && !link.classList.contains('disabled') && text !== 'dashboard') {
+        leadingItems.forEach(function(item) {
+          const match = scoreMatch(item.label, item.terms, query, queryWords, item.origOrder);
+          if (query === '' || match) {
+            item.el.style.display = '';
+            if (query !== '' && isCountableModel(item)) {
               count++;
             }
           } else {
-            if (!item.classList.contains('has-treeview')) {
-              item.style.display = 'none';
+            item.el.style.display = 'none';
+          }
+          nav.appendChild(item.el);
+        });
+
+        sections.forEach(function(section) {
+          section.bestMatch = null;
+          section.visibleCount = 0;
+
+          section.items.forEach(function(item) {
+            const match = scoreMatch(item.label, item.terms, query, queryWords, item.origOrder);
+            if (query === '' || match) {
+              item.el.style.display = '';
+              item.match = match;
+              section.visibleCount++;
+              if (query !== '') {
+                if (!section.bestMatch || compareMatch(match, section.bestMatch) < 0) {
+                  section.bestMatch = match;
+                }
+                if (isCountableModel(item)) {
+                  count++;
+                }
+              }
+            } else {
+              item.el.style.display = 'none';
+              item.match = {
+                tier: 999,
+                pos: 9999,
+                overlap: -1,
+                len: 9999,
+                origOrder: item.origOrder
+              };
             }
-          }
-        });
+          });
 
-        // Hide App headers with 0 visible model items
-        const treeviews = nav.querySelectorAll('li.has-treeview');
-        treeviews.forEach(function(tree) {
-          const visibleChildren = tree.querySelectorAll('ul.nav-treeview li.nav-item:not([style*="display: none"])');
-          if (query !== '' && visibleChildren.length === 0) {
-            tree.style.display = 'none';
+          if (query === '') {
+            section.items.sort(function(a, b) {
+              return a.origOrder - b.origOrder;
+            });
           } else {
-            tree.style.display = '';
+            section.items.sort(function(a, b) {
+              return compareMatch(a.match, b.match);
+            });
           }
         });
 
-        if (query.length > 0) {
-          if (countBadge) {
-            countBadge.innerText = count + ' option(s) found';
-            countBadge.style.display = 'block';
+        if (query === '') {
+          sections.sort(function(a, b) {
+            return a.origOrder - b.origOrder;
+          });
+        } else {
+          sections.sort(function(a, b) {
+            const aVisible = a.visibleCount > 0;
+            const bVisible = b.visibleCount > 0;
+            if (aVisible !== bVisible) return aVisible ? -1 : 1;
+            if (aVisible && a.bestMatch && b.bestMatch) {
+              const cmp = compareMatch(a.bestMatch, b.bestMatch);
+              if (cmp !== 0) return cmp;
+            }
+            return a.origOrder - b.origOrder;
+          });
+        }
+
+        sections.forEach(function(section) {
+          if (section.treeEl) {
+            if (query !== '' && section.visibleCount === 0) {
+              section.treeEl.style.display = 'none';
+            } else {
+              section.treeEl.style.display = '';
+              if (section.listContainer) {
+                if (query !== '') {
+                  section.listContainer.style.display = 'block';
+                  section.treeEl.classList.add('menu-open', 'active');
+                } else {
+                  section.listContainer.style.display = '';
+                  section.treeEl.classList.toggle('menu-open', section.origOpen);
+                  section.treeEl.classList.toggle('active', section.origActive);
+                }
+                section.items.forEach(function(item) {
+                  section.listContainer.appendChild(item.el);
+                });
+              }
+            }
+            nav.appendChild(section.treeEl);
+          } else {
+            if (section.headerEl) {
+              section.headerEl.style.display = (query !== '' && section.visibleCount === 0) ? 'none' : '';
+              nav.appendChild(section.headerEl);
+            }
+            section.items.forEach(function(item) {
+              nav.appendChild(item.el);
+            });
           }
+        });
+
+        if (query.length > 0 && countBadge) {
+          countBadge.innerText = count + ' option(s) found';
+          countBadge.style.display = 'block';
         }
       });
 

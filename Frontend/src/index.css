@@ -3370,7 +3370,7 @@ select.filter-input {
 /* ── 2-Column Desktop Layout ── */
 .bm-multi-form-container {
   display: grid;
-  grid-template-columns: 300px 1fr;
+  grid-template-columns: 325px 1fr;
   gap: 1.5rem;
   align-items: start;
   min-height: 0;
@@ -3644,6 +3644,75 @@ select.filter-input {
   background: #fff7ed;
   color: #c2410c;
   border: 1px solid #fdba74;
+}
+
+.bm-badge-error {
+  background: #fef2f2;
+  color: #dc2626;
+  border: 1px solid #fca5a5;
+}
+
+.bm-style-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.bm-style-card-duplicate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #8b5a2b;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: all 0.15s ease;
+}
+
+.bm-style-card-duplicate:hover {
+  background: #fdf8f5;
+  border-color: #d6c7b2;
+  color: #6b4423;
+}
+
+.bm-style-card-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: all 0.15s ease;
+}
+
+.bm-style-card-remove:hover {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #dc2626;
+}
+
+.bm-duplicate-variant-btn {
+  background: #fdf8f5 !important;
+  border-color: #d6c7b2 !important;
+  color: #8b5a2b !important;
+}
+
+.bm-duplicate-variant-btn:hover:not(:disabled) {
+  background: #f5efe6 !important;
+  border-color: #8b5a2b !important;
+  color: #6b4423 !important;
 }
 
 .bm-sidebar-footer {
