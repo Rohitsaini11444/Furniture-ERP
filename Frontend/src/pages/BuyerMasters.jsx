@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import api from '../api/axios';
-import { X, Search, ArrowLeft, ChevronRight, ChevronLeft, Download, ImageIcon, Package, FolderTree, FileSpreadsheet, AlertCircle, CheckCircle, Layers, FileText, Eye, Trash2, FileEdit, Palette, Shield, Gem, Scissors } from 'lucide-react';
+import { X, Search, ArrowLeft, ChevronRight, ChevronLeft, Download, ImageIcon, Package, FolderTree, FileSpreadsheet, AlertCircle, CheckCircle, Layers, FileText, Eye, Trash2, Copy, FileEdit, Palette, Shield, Gem, Scissors } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import { TableSkeleton, CardSkeleton } from '../components/TableSkeleton';
 import SearchableSelect from '../components/SearchableSelect';
@@ -206,6 +206,28 @@ const validateBuyerMaster = (data) => {
   return errs;
 };
 
+const MORE_DETAILS_ERROR_FIELDS = new Set([
+  'vendor_details', 'vendor_price', 'costing', 'purchase_price',
+  'cbm', 'total_cbm', 'net_weight', 'gross_weight',
+  'box_size', 'box_length', 'box_breadth', 'box_height', 'ctn',
+  'packaging_image', 'finishing_images'
+]);
+
+const hasMoreDetailsError = (fieldErrors = {}) =>
+  Object.keys(fieldErrors || {}).some(k => MORE_DETAILS_ERROR_FIELDS.has(k));
+
+const makeQueueId = (prefix = 'style') =>
+  `bmq_${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+const sanitizeQueueForDraft = (queue = []) =>
+  (queue || []).map((q, idx) => ({
+    ...q,
+    queueId: q.queueId || (q.existingId ? String(q.existingId) : makeQueueId(q.sampleId || idx)),
+    packagingFile: null,
+    finishingFiles: [],
+    status: q.status === 'saving' ? 'editing' : (q.status || 'unsaved'),
+  }));
+
 function BuyerMasters() {
   const { id, buyerId: paramBuyerId } = useParams();
   const navigate = useNavigate();
@@ -239,7 +261,7 @@ function BuyerMasters() {
   });
   const [ordering, setOrdering] = useState('-created_at');
 
-  const { drafts, deleteDraft } = useDrafts();
+  const { drafts, saveDraft, deleteDraft } = useDrafts();
 
   const orderOptions = useMemo(() => {
     const draftCount = drafts.filter(d => d.formType === 'buyer_master').length;
@@ -462,22 +484,21 @@ function BuyerMasters() {
 
   const fetchData = () => {
     setLoading(true);
-    if (!isNewFormMode) {
-      if (ordering === 'draft') {
-        setLoading(false);
-      } else {
-        const params = { nopage: true, ordering: ordering };
-        if (debouncedSearch) params.search = debouncedSearch;
-        api.get('/buyer-masters/', { params })
-          .then(res => {
-            const data = res.data.results || res.data || [];
-            setBuyerMasters(data);
-          })
-          .catch(err => console.error(err))
-          .finally(() => setLoading(false));
-      }
-    } else {
+    if (!isNewFormMode && ordering === 'draft') {
       setLoading(false);
+    } else {
+      const params = { nopage: true, ordering: ordering === 'draft' ? '-created_at' : ordering };
+      if (!isNewFormMode && debouncedSearch) params.search = debouncedSearch;
+      if (isNewFormMode) setLoading(false);
+      api.get('/buyer-masters/', { params })
+        .then(res => {
+          const data = res.data.results || res.data || [];
+          setBuyerMasters(data);
+        })
+        .catch(err => console.error(err))
+        .finally(() => {
+          if (!isNewFormMode) setLoading(false);
+        });
     }
 
     api.get('/buyers/', { params: { nopage: true } })
@@ -528,6 +549,7 @@ function BuyerMasters() {
   const [batchSuccess, setBatchSuccess] = useState('');
   const [mobilePanelView, setMobilePanelView] = useState('list'); // 'list' | 'editor'
   const [loadingBuyerStyles, setLoadingBuyerStyles] = useState(false);
+  const styleNoInputRef = useRef(null);
 
   // ── Unsaved Changes / Draft hook (new-form mode only) ─────────────────────
   const {
@@ -551,10 +573,10 @@ function BuyerMasters() {
     },
     getFormData: () => ({
       queueLength: styleQueue.filter(q => q.status !== 'saved').length,
-      buyerName: buyers.find(b => b.id === globalBuyerId)?.name || globalBuyerId,
+      buyerName: buyers.find(b => String(b.id) === String(globalBuyerId))?.name || globalBuyerId,
       globalBuyerId,
-      selectedStyleIds,
-      styleQueue,
+      selectedStyleIds: Array.from(new Set((selectedStyleIds || []).map(String))),
+      styleQueue: sanitizeQueueForDraft(styleQueue),
     }),
     targetPath: '/buyer-masters/new',
     onSaveForm: null, // No single submit; user must save manually
@@ -617,7 +639,7 @@ function BuyerMasters() {
 
   // Build an empty style form data for a given sample
   const buildStyleFromSample = (sampleId, buyerId) => {
-    const s = samples.find(x => x.id === sampleId);
+    const s = samples.find(x => String(x.id) === String(sampleId));
     if (!s) return null;
     const effectiveBuyerId = buyerId || s.buyer || s.buyer_detail?.id || '';
     const buyer = buyers.find(b => String(b.id) === String(effectiveBuyerId));
@@ -625,10 +647,12 @@ function BuyerMasters() {
     const priceVal = parseFloat(s.usd) || 0;
     const unitsVal = 1;
     return {
-      sampleId,
+      queueId: makeQueueId(sampleId),
+      sampleId: s.id,
+      customBuyerCode: false,
       formData: {
         buyer: effectiveBuyerId,
-        sample: sampleId,
+        sample: s.id,
         style_no: s.style_no || '',
         buyer_code: buyer?.code || s.buyer_detail?.code || '',
         product_name: s.product_name || '',
@@ -667,55 +691,310 @@ function BuyerMasters() {
       materialsList: parseSlashList(s.material),
       finishesList: reconstructFinishesList(s),
       showMoreDetails: false,
-      status: 'unsaved', // 'unsaved' | 'saving' | 'saved' | 'error'
+      status: 'unsaved', // 'unsaved' | 'editing' | 'saving' | 'saved' | 'error'
       packagingFile: null,
       finishingFiles: [],
       error: '',
+      fieldErrors: {},
     };
   };
 
-  // When selected style IDs change, sync the queue
-  useEffect(() => {
-    if (!id || id === 'new') {
-      setStyleQueue(prev => {
-        const existingIds = prev.map(q => q.sampleId);
-        // Add new ones
-        const toAdd = selectedStyleIds.filter(sid => !existingIds.includes(sid));
-        // Remove deselected ones (only unsaved/error, keep saved)
-        const toKeep = prev.filter(q => selectedStyleIds.includes(q.sampleId) || q.status === 'saved');
-        const newEntries = toAdd.map(sid => buildStyleFromSample(sid, globalBuyerId)).filter(Boolean);
-        const merged = [...toKeep, ...newEntries];
-
-        // If no global buyer selected yet, auto-select from first added sample if available
-        if (!globalBuyerId && newEntries.length > 0 && newEntries[0].formData.buyer) {
-          setGlobalBuyerId(newEntries[0].formData.buyer);
-          setGlobalBuyerError('');
-        }
-
-        // Clamp active idx
-        setActiveStyleIdx(idx => Math.min(idx, Math.max(0, merged.length - 1)));
-        return merged;
-      });
+  const syncActiveDraftState = (nextQueue, nextBuyerId = globalBuyerId, nextSelectedIds = selectedStyleIds) => {
+    if (!bmCurrentDraftId) return;
+    if (!nextQueue || nextQueue.length === 0 || nextQueue.every(q => q.status === 'saved')) {
+      bmClearDraft(bmCurrentDraftId);
+      setBmCurrentDraftId(null);
+      setBmIsDirty(false);
+      return;
     }
-  }, [selectedStyleIds]);
+    const unsavedLen = nextQueue.filter(q => q.status !== 'saved').length;
+    const bName = buyers.find(b => String(b.id) === String(nextBuyerId))?.name || nextBuyerId || 'Unknown Buyer';
+    saveDraft({
+      formType: 'buyer_master',
+      formLabel: 'Buyer Master',
+      title: `Buyer Master - ${bName} (${unsavedLen} style${unsavedLen !== 1 ? 's' : ''} queued)`,
+      data: {
+        queueLength: unsavedLen,
+        buyerName: bName,
+        globalBuyerId: nextBuyerId,
+        selectedStyleIds: Array.from(new Set((nextSelectedIds || []).map(String))),
+        styleQueue: sanitizeQueueForDraft(nextQueue),
+      },
+      targetPath: '/buyer-masters/new',
+      draftId: bmCurrentDraftId,
+    });
+  };
+
+  // Explicit multi-select change handler (avoids race conditions on draft/edit load)
+  const handleStyleSelectionChange = async (rawNextIds) => {
+    const dedupedNextIds = Array.from(new Set((rawNextIds || []).map(String)))
+      .map(strId => samples.find(s => String(s.id) === strId)?.id ?? strId);
+    const nextSet = new Set(dedupedNextIds.map(String));
+
+    // Only consider queue items whose sampleId matches an entry in samples dropdown
+    const sampleIdSet = new Set(samples.map(s => String(s.id)));
+    const itemsToRemove = styleQueue.filter(
+      q => q.sampleId && sampleIdSet.has(String(q.sampleId)) && !nextSet.has(String(q.sampleId))
+    );
+
+    if (itemsToRemove.length > 0) {
+      const savedItemsToDelete = itemsToRemove.filter(q => !!q.existingId);
+      if (savedItemsToDelete.length > 0) {
+        const names = savedItemsToDelete.map(q => q.formData?.style_no || 'Style').join(', ');
+        const confirmed = window.confirm(
+          `The following deselected style(s) are already saved in Buyer Master: ${names}.\n\nRemoving them will permanently delete them from this Buyer Master. Continue?`
+        );
+        if (!confirmed) return;
+
+        try {
+          await Promise.all(savedItemsToDelete.map(q => api.delete(`/buyer-masters/${q.existingId}/`)));
+          const deletedIds = new Set(savedItemsToDelete.map(q => String(q.existingId)));
+          setBuyerMasters(prev => prev.filter(bm => !deletedIds.has(String(bm.id))));
+        } catch (err) {
+          console.error('Failed to delete deselected saved styles', err);
+          setBatchError('Failed to remove saved style(s) from server. Please try again.');
+          return;
+        }
+      }
+    }
+
+    const removedKeySet = new Set(itemsToRemove.map(q => q.queueId || String(q.sampleId)));
+    const keptQueue = styleQueue.filter(q => !removedKeySet.has(q.queueId || String(q.sampleId)));
+
+    const existingSampleIdSet = new Set(keptQueue.map(q => String(q.sampleId || '')));
+    const addedIds = dedupedNextIds.filter(sid => !existingSampleIdSet.has(String(sid)));
+
+    let effectiveBuyer = globalBuyerId;
+    let newEntries = addedIds.map(sid => buildStyleFromSample(sid, effectiveBuyer)).filter(Boolean);
+
+    if (!effectiveBuyer && newEntries.length > 0 && newEntries[0].formData.buyer) {
+      effectiveBuyer = newEntries[0].formData.buyer;
+      const buyerObj = buyers.find(b => String(b.id) === String(effectiveBuyer));
+      setGlobalBuyerId(effectiveBuyer);
+      setGlobalBuyerError('');
+      newEntries = newEntries.map(entry => ({
+        ...entry,
+        formData: {
+          ...entry.formData,
+          buyer: entry.formData.buyer || effectiveBuyer,
+          buyer_code: entry.formData.buyer_code || buyerObj?.code || '',
+        },
+      }));
+    }
+
+    const mergedQueue = [...keptQueue, ...newEntries];
+    setSelectedStyleIds(dedupedNextIds);
+    setStyleQueue(mergedQueue);
+
+    if (addedIds.length > 0 && mergedQueue.length > 0) {
+      setActiveStyleIdx(keptQueue.length);
+    } else {
+      setActiveStyleIdx(idx => Math.min(idx, Math.max(0, mergedQueue.length - 1)));
+    }
+
+    if (!mergedQueue.some(q => q.status === 'error')) {
+      setBatchError('');
+    }
+    setBatchSuccess('');
+    setBmIsDirty(mergedQueue.some(q => q.status !== 'saved'));
+    syncActiveDraftState(mergedQueue, effectiveBuyer, dedupedNextIds);
+  };
+
+  // Remove a single style directly from the left sidebar list
+  const handleRemoveStyleFromQueue = async (idxToRemove) => {
+    const target = styleQueue[idxToRemove];
+    if (!target) return;
+
+    if (target.existingId) {
+      const styleLabel = target.formData?.style_no || `Style ${idxToRemove + 1}`;
+      const confirmed = window.confirm(
+        `Remove "${styleLabel}"?\n\nThis style is already saved in Buyer Master. Removing it will delete it permanently from this Buyer Master.`
+      );
+      if (!confirmed) return;
+
+      try {
+        await api.delete(`/buyer-masters/${target.existingId}/`);
+        setBuyerMasters(prev => prev.filter(bm => String(bm.id) !== String(target.existingId)));
+        setToastNotification({ type: 'success', text: `Style "${styleLabel}" removed.` });
+        setTimeout(() => setToastNotification(null), 3000);
+      } catch (err) {
+        console.error('Failed to delete style from queue', err);
+        setBatchError(`Failed to delete "${styleLabel}". Please try again.`);
+        return;
+      }
+    }
+
+    const nextQueue = styleQueue.filter((_, idx) => idx !== idxToRemove);
+    const stillUsesSameSample = target.sampleId && nextQueue.some(q => String(q.sampleId) === String(target.sampleId));
+    const nextSelectedIds = stillUsesSameSample
+      ? selectedStyleIds
+      : selectedStyleIds.filter(sid => String(sid) !== String(target.sampleId));
+
+    setStyleQueue(nextQueue);
+    setSelectedStyleIds(nextSelectedIds);
+
+    setActiveStyleIdx(prevIdx => {
+      if (nextQueue.length === 0) return 0;
+      if (prevIdx === idxToRemove) return Math.min(idxToRemove, nextQueue.length - 1);
+      if (prevIdx > idxToRemove) return prevIdx - 1;
+      return prevIdx;
+    });
+
+    if (nextQueue.length === 0) {
+      setMobilePanelView('list');
+    }
+    if (!nextQueue.some(q => q.status === 'error')) {
+      setBatchError('');
+    }
+    setBatchSuccess('');
+    setBmIsDirty(nextQueue.some(q => q.status !== 'saved'));
+    syncActiveDraftState(nextQueue, globalBuyerId, nextSelectedIds);
+  };
+
+  // Suggest a unique variant Style No / SKU for the same buyer across queue & DB
+  const suggestUniqueStyleNo = (rawBaseStyleNo, queue, dbRecords, buyerId) => {
+    const trimmed = String(rawBaseStyleNo || '').trim();
+    if (!trimmed) return '';
+
+    const takenSet = new Set();
+    const targetBuyer = String(buyerId || '').trim();
+
+    (queue || []).forEach(q => {
+      const qb = String(q.formData?.buyer || globalBuyerId || '').trim();
+      const qs = q.formData?.style_no?.trim().toLowerCase();
+      if (qs && (!targetBuyer || !qb || qb === targetBuyer)) {
+        takenSet.add(qs);
+      }
+    });
+
+    (dbRecords || []).forEach(bm => {
+      const bb = String(bm.buyer?.id || bm.buyer || bm.buyer_detail?.id || '').trim();
+      const bs = bm.style_no?.trim().toLowerCase();
+      if (bs && (!targetBuyer || bb === targetBuyer)) {
+        takenSet.add(bs);
+      }
+    });
+
+    const stem = trimmed.replace(/-V\d+$/i, '');
+    let counter = 2;
+    while (takenSet.has(`${stem}-V${counter}`.toLowerCase())) {
+      counter++;
+    }
+    return `${stem}-V${counter}`;
+  };
+
+  // Duplicate an item in the queue as an independent unsaved finish/SKU variant
+  const handleDuplicateStyleVariant = (idxToDuplicate = activeStyleIdx) => {
+    const source = styleQueue[idxToDuplicate];
+    if (!source) return;
+
+    const effectiveBuyerId = String(source.formData?.buyer || globalBuyerId || '').trim();
+    const newStyleNo = suggestUniqueStyleNo(
+      source.formData?.style_no,
+      styleQueue,
+      buyerMasters,
+      effectiveBuyerId
+    );
+
+    const clonedFormData = { ...source.formData };
+    delete clonedFormData.id;
+    clonedFormData.style_no = newStyleNo;
+    if (effectiveBuyerId) clonedFormData.buyer = effectiveBuyerId;
+
+    const clonedFinishes = (source.finishesList && source.finishesList.length > 0
+      ? source.finishesList
+      : [{ category: 'wood', value: '' }]
+    ).map(f =>
+      typeof f === 'object'
+        ? { ...f, id: Math.random().toString(36).slice(2, 9) }
+        : { id: Math.random().toString(36).slice(2, 9), category: detectFinishCategory(f, finishesOptions), value: f }
+    );
+
+    const clonedPackagingFile = source.packagingFile instanceof File ? source.packagingFile : null;
+    const clonedFinishingFiles = (source.finishingFiles || [])
+      .filter(f => f?.file instanceof File)
+      .map(f => ({ file: f.file, preview: URL.createObjectURL(f.file) }));
+
+    const variantEntry = {
+      ...source,
+      queueId: makeQueueId(source.sampleId || 'variant'),
+      existingId: undefined,
+      formData: clonedFormData,
+      materialsList: [...(source.materialsList || [''])],
+      finishesList: clonedFinishes,
+      showMoreDetails: !!source.showMoreDetails,
+      status: 'unsaved',
+      packagingFile: clonedPackagingFile,
+      finishingFiles: clonedFinishingFiles,
+      existingPackagingUrl: null,
+      existingFinishingImages: [],
+      error: '',
+      fieldErrors: {},
+    };
+
+    const insertAt = idxToDuplicate + 1;
+    const nextQueue = [
+      ...styleQueue.slice(0, insertAt),
+      variantEntry,
+      ...styleQueue.slice(insertAt),
+    ];
+
+    setStyleQueue(nextQueue);
+    setActiveStyleIdx(insertAt);
+    setMobilePanelView('editor');
+    setBatchError('');
+    setBatchSuccess('');
+    setBmIsDirty(true);
+    syncActiveDraftState(nextQueue, effectiveBuyerId || globalBuyerId, selectedStyleIds);
+
+    setToastNotification({
+      type: 'success',
+      text: `Created variant "${newStyleNo || 'New Variant'}". Update its Style No. and Finish below.`,
+    });
+    setTimeout(() => setToastNotification(null), 3500);
+
+    setTimeout(() => {
+      if (styleNoInputRef.current) {
+        styleNoInputRef.current.focus();
+        styleNoInputRef.current.select();
+      }
+    }, 60);
+  };
 
   // Update buyer_code in all unsaved queue items when global buyer changes
   const handleGlobalBuyerChange = (e) => {
     const buyerId = e.target ? e.target.value : e;
+    const prevBuyer = buyers.find(b => String(b.id) === String(globalBuyerId));
+    const buyer = buyers.find(b => String(b.id) === String(buyerId));
     setGlobalBuyerId(buyerId);
     setGlobalBuyerError('');
     setBatchError('');
-    const buyer = buyers.find(b => String(b.id) === String(buyerId));
-    setStyleQueue(prev => prev.map(q => q.status !== 'saved' ? {
-      ...q,
-      status: q.status === 'error' && q.fieldErrors?.buyer && Object.keys(q.fieldErrors).length === 1 ? 'unsaved' : q.status,
-      error: q.fieldErrors?.buyer && Object.keys(q.fieldErrors).length === 1 ? '' : q.error,
-      fieldErrors: q.fieldErrors ? { ...q.fieldErrors, buyer: undefined } : {},
-      formData: { ...q.formData, buyer: buyerId, buyer_code: buyer?.code || q.formData.buyer_code }
-    } : q));
+    setStyleQueue(prev => prev.map(q => {
+      if (q.status === 'saved') return q;
+      const shouldUpdateCode = !q.customBuyerCode && (
+        !q.formData.buyer_code ||
+        (prevBuyer?.code && q.formData.buyer_code === prevBuyer.code) ||
+        !q.formData.buyer
+      );
+      const nextErrs = { ...(q.fieldErrors || {}) };
+      delete nextErrs.buyer;
+      delete nextErrs.style_no;
+      const remainingErrCount = Object.keys(nextErrs).length;
+      return {
+        ...q,
+        status: q.status === 'error' && remainingErrCount === 0 ? 'unsaved' : q.status,
+        error: remainingErrCount === 0 ? '' : q.error,
+        fieldErrors: nextErrs,
+        formData: {
+          ...q.formData,
+          buyer: buyerId,
+          buyer_code: (shouldUpdateCode && buyer?.code) ? buyer.code : q.formData.buyer_code
+        }
+      };
+    }));
     // Also update single-style edit mode formData
     if (formError) setFormError('');
-    setFormData(prev => ({ ...prev, buyer: buyerId, buyer_code: buyer?.code || prev.buyer_code }));
+    setFormData(prev => ({ ...prev, buyer: buyerId, buyer_code: buyer ? buyer.code : prev.buyer_code }));
   };
 
   // Get the active queue item's formData and helpers
@@ -735,47 +1014,63 @@ function BuyerMasters() {
   };
 
   const updateActiveField = (name, value) => {
-    updateActiveFormData(prev => {
-      const next = { ...prev, [name]: value };
-      if (name === 'units' || name === 'cbm' || name === 'price_usd') {
-        const u = parseInt(next.units) || 0;
-        const c = parseFloat(next.cbm) || 0;
-        const p = parseFloat(next.price_usd) || 0;
-        if (u && c) next.total_cbm = (u * c).toFixed(4);
-        if (u && p) next.total_amount = (u * p).toFixed(2);
-      }
-      return next;
-    });
+    setBmIsDirty(true);
+    setBatchSuccess('');
     setStyleQueue(prev => {
       const next = [...prev];
-      const item = next[activeStyleIdx];
-      if (item && item.fieldErrors && item.fieldErrors[name]) {
-        const nextErrs = { ...item.fieldErrors };
-        delete nextErrs[name];
-        next[activeStyleIdx] = {
-          ...item,
-          fieldErrors: nextErrs,
-          error: Object.keys(nextErrs).length === 0 ? '' : item.error
-        };
+      const existing = next[activeStyleIdx];
+      if (!existing) return prev;
+
+      const updatedFormData = { ...existing.formData, [name]: value };
+      if (name === 'units' || name === 'cbm' || name === 'price_usd') {
+        const u = parseInt(updatedFormData.units) || 0;
+        const c = parseFloat(updatedFormData.cbm) || 0;
+        const p = parseFloat(updatedFormData.price_usd) || 0;
+        if (u && c) updatedFormData.total_cbm = (u * c).toFixed(4);
+        if (u && p) updatedFormData.total_amount = (u * p).toFixed(2);
       }
+
+      const nextErrs = { ...(existing.fieldErrors || {}) };
+      delete nextErrs[name];
+      const nextErrorText = Object.keys(nextErrs).length === 0 ? '' : existing.error;
+
+      next[activeStyleIdx] = {
+        ...existing,
+        customBuyerCode: name === 'buyer_code' ? true : existing.customBuyerCode,
+        formData: updatedFormData,
+        status: 'editing',
+        fieldErrors: nextErrs,
+        error: nextErrorText,
+      };
       return next;
     });
+    const willHaveQueueError = styleQueue.some((q, idx) => {
+      if (idx !== activeStyleIdx) return q.status === 'error';
+      const remaining = { ...(q.fieldErrors || {}) };
+      delete remaining[name];
+      return Object.keys(remaining).length > 0;
+    });
+    if (!willHaveQueueError) {
+      setBatchError('');
+    }
   };
 
   const updateActiveMaterials = (list) => {
+    setBmIsDirty(true);
     setStyleQueue(prev => {
       const next = [...prev];
       if (!next[activeStyleIdx]) return prev;
-      next[activeStyleIdx] = { ...next[activeStyleIdx], materialsList: list };
+      next[activeStyleIdx] = { ...next[activeStyleIdx], materialsList: list, status: 'editing' };
       return next;
     });
   };
 
   const updateActiveFinishes = (list) => {
+    setBmIsDirty(true);
     setStyleQueue(prev => {
       const next = [...prev];
       if (!next[activeStyleIdx]) return prev;
-      next[activeStyleIdx] = { ...next[activeStyleIdx], finishesList: list };
+      next[activeStyleIdx] = { ...next[activeStyleIdx], finishesList: list, status: 'editing' };
       return next;
     });
   };
@@ -789,34 +1084,54 @@ function BuyerMasters() {
     });
   };
 
-  // Save a single queue item to the backend
-  const saveQueueItem = async (idx) => {
-    const item = styleQueue[idx];
-    if (!item) return false;
+  // Persist a single queue item against backend and return updated item + server record
+  const persistQueueItem = async (item, idx, snapshotQueue, snapshotDbRecords) => {
+    if (!item) return { ok: false, updatedItem: item, errorMessage: 'Missing style item.' };
 
     const effectiveBuyerId = String(item.formData.buyer || globalBuyerId || '').trim();
     if (!effectiveBuyerId) {
       setGlobalBuyerError('Buyer selection is required.');
-      setStyleQueue(prev => {
-        const next = [...prev];
-        next[idx] = {
-          ...next[idx],
+      const errMsg = 'Buyer is required. Please select a Buyer in the top control bar above.';
+      return {
+        ok: false,
+        errorMessage: errMsg,
+        updatedItem: {
+          ...item,
           status: 'error',
-          error: 'Buyer is required. Please select a Buyer in the top control bar above.',
-          fieldErrors: { buyer: 'Buyer selection is required.' }
-        };
-        return next;
-      });
-      return false;
+          error: errMsg,
+          fieldErrors: { buyer: 'Buyer selection is required.' },
+        },
+      };
     }
 
     const bObj = buyers.find(b => String(b.id) === effectiveBuyerId);
     const effectiveBuyerCode = (item.formData.buyer_code || bObj?.code || '').trim();
-
-    // Duplicate check per buyer
     const styleNo = item.formData.style_no?.trim();
+
     if (styleNo && effectiveBuyerId) {
-      const dup = buyerMasters.find(bm => {
+      // Check duplicates within the current queue first
+      const dupQueueIdx = snapshotQueue.findIndex((other, oIdx) => {
+        if (oIdx === idx) return false;
+        const otherBuyerId = String(other.formData?.buyer || globalBuyerId || '').trim();
+        const otherStyle = other.formData?.style_no?.trim().toLowerCase() || '';
+        return otherBuyerId === effectiveBuyerId && otherStyle === styleNo.toLowerCase();
+      });
+      if (dupQueueIdx >= 0) {
+        const dupMsg = `Style No. '${styleNo}' is duplicated in row #${dupQueueIdx + 1} of your selected styles. Rename one or remove the duplicate.`;
+        return {
+          ok: false,
+          errorMessage: dupMsg,
+          updatedItem: {
+            ...item,
+            status: 'error',
+            error: dupMsg,
+            fieldErrors: { style_no: dupMsg },
+          },
+        };
+      }
+
+      // Check duplicates in existing saved Buyer Master DB records
+      const dup = snapshotDbRecords.find(bm => {
         const bmBuyerId = String(bm.buyer?.id || bm.buyer || bm.buyer_detail?.id || '');
         return (
           bmBuyerId === effectiveBuyerId &&
@@ -826,16 +1141,21 @@ function BuyerMasters() {
         );
       });
       if (dup) {
-        setStyleQueue(prev => {
-          const next = [...prev];
-          next[idx] = { ...next[idx], status: 'error', error: `Style No. '${styleNo}' already exists for this Buyer in Buyer Master.` };
-          return next;
-        });
-        return false;
+        const dupMsg = `Style No. '${styleNo}' already exists for this Buyer in Buyer Master.`;
+        return {
+          ok: false,
+          errorMessage: dupMsg,
+          updatedItem: {
+            ...item,
+            status: 'error',
+            error: dupMsg,
+            fieldErrors: { style_no: dupMsg },
+          },
+        };
       }
     }
 
-    const woodTypeJoined = item.materialsList.map(m => m.trim()).filter(Boolean).join('/');
+    const woodTypeJoined = (item.materialsList || []).map(m => m.trim()).filter(Boolean).join('/');
     const woodJoined = (item.finishesList || []).filter(f => (typeof f === 'object' ? f.category === 'wood' : true)).map(f => (typeof f === 'object' ? f.value : f)?.trim()).filter(Boolean).join(' / ');
     const metalJoined = (item.finishesList || []).filter(f => (typeof f === 'object' && f.category === 'metal')).map(f => f.value?.trim()).filter(Boolean).join(' / ');
     const marbleJoined = (item.finishesList || []).filter(f => (typeof f === 'object' && f.category === 'marble')).map(f => f.value?.trim()).filter(Boolean).join(' / ');
@@ -850,21 +1170,26 @@ function BuyerMasters() {
       buyer_code: effectiveBuyerCode,
     });
     if (Object.keys(valErrs).length > 0) {
-      setStyleQueue(prev => {
-        const next = [...prev];
-        next[idx] = {
-          ...next[idx],
+      const firstErrText = Object.values(valErrs)[0];
+      const errMsg = firstErrText
+        ? `Please fix: ${firstErrText}`
+        : 'Please correct highlighted errors for this style.';
+      return {
+        ok: false,
+        errorMessage: errMsg,
+        updatedItem: {
+          ...item,
           status: 'error',
-          error: 'Please correct highlighted errors for this style.',
-          fieldErrors: valErrs
-        };
-        return next;
-      });
-      return false;
+          error: errMsg,
+          fieldErrors: valErrs,
+          showMoreDetails: item.showMoreDetails || hasMoreDetailsError(valErrs),
+        },
+      };
     }
 
     const fd = new FormData();
     Object.keys(item.formData).forEach(key => {
+      if (key === 'id') return;
       let val = item.formData[key];
       if (key === 'buyer') val = effectiveBuyerId;
       if (key === 'buyer_code') val = effectiveBuyerCode;
@@ -880,21 +1205,41 @@ function BuyerMasters() {
       fd.append(key, val);
     });
 
-    if (item.packagingFile) fd.append('packaging_image', item.packagingFile);
-    (item.finishingFiles || []).forEach(f => fd.append('finishing_images', f.file));
+    if (item.packagingFile instanceof File) fd.append('packaging_image', item.packagingFile);
+    (item.finishingFiles || []).forEach(f => {
+      if (f?.file instanceof File) fd.append('finishing_images', f.file);
+    });
 
     const isEdit = !!item.existingId;
     const url = isEdit ? `/buyer-masters/${item.existingId}/` : '/buyer-masters/';
     const method = isEdit ? 'put' : 'post';
 
     try {
-      await api[method](url, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
-      setStyleQueue(prev => {
-        const next = [...prev];
-        next[idx] = { ...next[idx], status: 'saved', error: '', fieldErrors: {} };
-        return next;
-      });
-      return true;
+      const res = await api[method](url, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+      const saved = res?.data;
+      const savedId = saved?.id || item.existingId;
+      return {
+        ok: true,
+        savedRecord: saved,
+        updatedItem: {
+          ...item,
+          existingId: savedId,
+          queueId: item.queueId || (savedId ? String(savedId) : makeQueueId(item.sampleId || idx)),
+          formData: {
+            ...item.formData,
+            buyer: effectiveBuyerId,
+            buyer_code: effectiveBuyerCode,
+            style_no: styleNo || item.formData.style_no,
+          },
+          packagingFile: null,
+          finishingFiles: [],
+          existingPackagingUrl: saved?.packaging_image_url || saved?.packaging_image || item.existingPackagingUrl || null,
+          existingFinishingImages: saved?.finishing_images || item.existingFinishingImages || [],
+          status: 'saved',
+          error: '',
+          fieldErrors: {},
+        },
+      };
     } catch (err) {
       const errData = err.response?.data;
       const fieldErrors = {};
@@ -903,27 +1248,78 @@ function BuyerMasters() {
           fieldErrors[k] = Array.isArray(v) ? v.join(' ') : String(v);
         });
       }
-      const errMsg = errData?.style_no?.[0] || errData?.detail || Object.values(fieldErrors)[0] || 'Failed to save. Please check inputs.';
-      setStyleQueue(prev => {
-        const next = [...prev];
-        next[idx] = { ...next[idx], status: 'error', error: errMsg, fieldErrors };
-        return next;
-      });
-      return false;
+      const errMsg =
+        fieldErrors.style_no ||
+        errData?.detail ||
+        Object.values(fieldErrors)[0] ||
+        'Failed to save. Please check inputs.';
+      return {
+        ok: false,
+        errorMessage: errMsg,
+        updatedItem: {
+          ...item,
+          status: 'error',
+          error: errMsg,
+          fieldErrors,
+          showMoreDetails: item.showMoreDetails || hasMoreDetailsError(fieldErrors),
+        },
+      };
     }
   };
 
   const handleSaveCurrentStyle = async () => {
-    const curBuyer = String(styleQueue[activeStyleIdx]?.formData?.buyer || globalBuyerId || '').trim();
+    const item = styleQueue[activeStyleIdx];
+    if (!item) return;
+
+    const curBuyer = String(item.formData?.buyer || globalBuyerId || '').trim();
     if (!curBuyer) {
       setGlobalBuyerError('Buyer selection is required.');
       setBatchError('Please select a Buyer in the top control bar above before saving this style.');
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+
     setGlobalBuyerError('');
-    const ok = await saveQueueItem(activeStyleIdx);
-    if (ok) fetchData();
+    setBatchError('');
+    setBatchSuccess('');
+
+    let dbRecords = buyerMasters;
+    try {
+      const latestRes = await api.get('/buyer-masters/', { params: { nopage: true, buyer: curBuyer } });
+      const latestForBuyer = latestRes.data?.results || latestRes.data || [];
+      if (Array.isArray(latestForBuyer)) {
+        const otherBuyers = buyerMasters.filter(
+          bm => String(bm.buyer?.id || bm.buyer || bm.buyer_detail?.id || '') !== curBuyer
+        );
+        dbRecords = [...otherBuyers, ...latestForBuyer];
+        setBuyerMasters(dbRecords);
+      }
+    } catch (e) {
+      // fallback to cached buyerMasters if offline/error
+    }
+
+    const result = await persistQueueItem(item, activeStyleIdx, styleQueue, dbRecords);
+    const nextQueue = [...styleQueue];
+    nextQueue[activeStyleIdx] = result.updatedItem;
+    setStyleQueue(nextQueue);
+
+    if (result.ok) {
+      if (result.savedRecord?.id) {
+        setBuyerMasters(prev => {
+          const rest = prev.filter(bm => String(bm.id) !== String(result.savedRecord.id));
+          return [result.savedRecord, ...rest];
+        });
+      }
+      syncActiveDraftState(nextQueue, curBuyer, selectedStyleIds);
+      if (nextQueue.every(q => q.status === 'saved')) {
+        setBmIsDirty(false);
+      }
+      setBatchSuccess(`Style "${result.updatedItem.formData?.style_no || ''}" saved successfully!`);
+      fetchData();
+    } else {
+      const styleLabel = item.formData?.style_no || `Style ${activeStyleIdx + 1}`;
+      setBatchError(`Could not save "${styleLabel}": ${result.errorMessage}`);
+    }
   };
 
   const handleSaveAllStyles = async () => {
@@ -938,21 +1334,67 @@ function BuyerMasters() {
     setBatchSaving(true);
     setBatchError('');
     setBatchSuccess('');
-    let failed = 0;
-    for (let i = 0; i < styleQueue.length; i++) {
-      if (styleQueue[i].status !== 'saved') {
-        const ok = await saveQueueItem(i);
-        if (!ok) failed++;
+
+    let workingDb = [...buyerMasters];
+    try {
+      const latestRes = await api.get('/buyer-masters/', { params: { nopage: true, buyer: effectiveGlobalBuyer } });
+      const latestForBuyer = latestRes.data?.results || latestRes.data || [];
+      if (Array.isArray(latestForBuyer)) {
+        const otherBuyers = workingDb.filter(
+          bm => String(bm.buyer?.id || bm.buyer || bm.buyer_detail?.id || '') !== effectiveGlobalBuyer
+        );
+        workingDb = [...otherBuyers, ...latestForBuyer];
+        setBuyerMasters(workingDb);
+      }
+    } catch (e) {
+      // continue with cached workingDb
+    }
+
+    const workingQueue = [...styleQueue];
+    const failedItems = [];
+
+    for (let i = 0; i < workingQueue.length; i++) {
+      if (workingQueue[i].status !== 'saved') {
+        const result = await persistQueueItem(workingQueue[i], i, workingQueue, workingDb);
+        workingQueue[i] = result.updatedItem;
+        setStyleQueue([...workingQueue]);
+
+        if (result.ok) {
+          if (result.savedRecord?.id) {
+            workingDb = [
+              result.savedRecord,
+              ...workingDb.filter(bm => String(bm.id) !== String(result.savedRecord.id)),
+            ];
+            setBuyerMasters(workingDb);
+          }
+        } else {
+          failedItems.push({
+            index: i,
+            styleNo: workingQueue[i]?.formData?.style_no || `Style ${i + 1}`,
+            message: result.errorMessage,
+          });
+        }
       }
     }
+
     setBatchSaving(false);
     fetchData();
-    if (failed > 0) {
-      setBatchError(`${failed} style(s) failed to save. Please check highlighted errors.`);
+
+    if (failedItems.length > 0) {
+      syncActiveDraftState(workingQueue, effectiveGlobalBuyer, selectedStyleIds);
+      setActiveStyleIdx(failedItems[0].index);
+      setMobilePanelView('editor');
+      const first = failedItems[0];
+      setBatchError(
+        `${failedItems.length} style(s) need attention — #${first.index + 1} (${first.styleNo}): ${first.message}`
+      );
     } else {
-      if (bmCurrentDraftId) bmClearDraft(bmCurrentDraftId);
+      if (bmCurrentDraftId) {
+        bmClearDraft(bmCurrentDraftId);
+        setBmCurrentDraftId(null);
+      }
       setBmIsDirty(false);
-      setBatchSuccess(`All ${styleQueue.length} styles saved successfully!`);
+      setBatchSuccess(`All ${workingQueue.length} style(s) saved successfully!`);
     }
   };
 
@@ -1194,12 +1636,14 @@ function BuyerMasters() {
             const bId = records[0].buyer || records[0].buyer_detail?.id || targetBuyerId;
             setGlobalBuyerId(bId);
 
-            const sampleIds = records.map(s => s.sample).filter(Boolean);
+            const sampleIds = Array.from(new Set(records.map(s => s.sample).filter(Boolean)));
             setSelectedStyleIds(sampleIds);
 
             const queue = records.map(s => ({
+              queueId: String(s.id),
               sampleId: s.sample || s.id,
               existingId: s.id,
+              customBuyerCode: false,
               formData: {
                 buyer: bId,
                 sample: s.sample || '',
@@ -1247,11 +1691,16 @@ function BuyerMasters() {
               finishingFiles: [],
               existingFinishingImages: s.finishing_images || [],
               error: '',
+              fieldErrors: {},
             }));
 
             setStyleQueue(queue);
             setActiveStyleIdx(0);
             setMobilePanelView('list');
+            setBmCurrentDraftId(null);
+            setBmIsDirty(false);
+            setBatchError('');
+            setBatchSuccess('');
           } else {
             // Fallback for single item route lookup
             api.get(`/buyer-masters/${targetBuyerId}/`)
@@ -1260,8 +1709,10 @@ function BuyerMasters() {
                 setGlobalBuyerId(bm.buyer);
                 setSelectedStyleIds(bm.sample ? [bm.sample] : []);
                 const singleQueueItem = {
+                  queueId: String(bm.id),
                   sampleId: bm.sample || bm.id,
                   existingId: bm.id,
+                  customBuyerCode: false,
                   formData: {
                     buyer: bm.buyer,
                     sample: bm.sample || '',
@@ -1309,9 +1760,14 @@ function BuyerMasters() {
                   finishingFiles: [],
                   existingFinishingImages: bm.finishing_images || [],
                   error: '',
+                  fieldErrors: {},
                 };
                 setStyleQueue([singleQueueItem]);
                 setActiveStyleIdx(0);
+                setBmCurrentDraftId(null);
+                setBmIsDirty(false);
+                setBatchError('');
+                setBatchSuccess('');
               })
               .catch(err => console.error(err));
           }
@@ -1322,9 +1778,11 @@ function BuyerMasters() {
       if (location.state?.draftData) {
         const d = location.state.draftData;
         if (d.globalBuyerId) setGlobalBuyerId(d.globalBuyerId);
-        if (d.styleQueue) setStyleQueue(d.styleQueue);
-        if (d.selectedStyleIds) setSelectedStyleIds(d.selectedStyleIds);
+        if (d.styleQueue) setStyleQueue(sanitizeQueueForDraft(d.styleQueue));
+        if (d.selectedStyleIds) setSelectedStyleIds(Array.from(new Set(d.selectedStyleIds.map(String))));
         setActiveStyleIdx(0);
+        setBatchError('');
+        setBatchSuccess('');
         setBmIsDirty(true);
         if (location.state.draftId) setBmCurrentDraftId(location.state.draftId);
       } else {
@@ -1333,9 +1791,36 @@ function BuyerMasters() {
         setSelectedStyleIds([]);
         setStyleQueue([]);
         setActiveStyleIdx(0);
+        setBmCurrentDraftId(null);
+        setBmIsDirty(false);
+        setBatchError('');
+        setBatchSuccess('');
       }
     }
   }, [id, paramBuyerId, location.state]);
+
+  // Reconcile any legacy draft items that were saved before existingId tracking existed
+  useEffect(() => {
+    if (id !== 'new' || buyerMasters.length === 0) return;
+    setStyleQueue(prev => {
+      if (!prev.some(q => q.status === 'saved' && !q.existingId)) return prev;
+      let changed = false;
+      const next = prev.map(q => {
+        if (q.status !== 'saved' || q.existingId) return q;
+        const qBuyerId = String(q.formData?.buyer || globalBuyerId || '').trim();
+        const qStyleNo = q.formData?.style_no?.trim().toLowerCase() || '';
+        if (!qBuyerId || !qStyleNo) return q;
+        const match = buyerMasters.find(bm => {
+          const bmBuyerId = String(bm.buyer?.id || bm.buyer || bm.buyer_detail?.id || '');
+          return bmBuyerId === qBuyerId && bm.style_no?.trim().toLowerCase() === qStyleNo;
+        });
+        if (!match) return q;
+        changed = true;
+        return { ...q, existingId: match.id, queueId: q.queueId || String(match.id) };
+      });
+      return changed ? next : prev;
+    });
+  }, [id, buyerMasters, globalBuyerId]);
 
   // Group Buyer Master records by Buyer for 1 Buyer = 1 Listing Row pattern
   const groupedMasters = React.useMemo(() => {
@@ -2489,7 +2974,7 @@ function BuyerMasters() {
                   <MultiSearchableSelect
                     options={samples}
                     values={selectedStyleIds}
-                    onChange={setSelectedStyleIds}
+                    onChange={handleStyleSelectionChange}
                     placeholder="Search & select style numbers..."
                     codeKey="style_no"
                     titleKey="product_name"
@@ -2602,14 +3087,32 @@ function BuyerMasters() {
                     <div className="bm-style-list">
                       {styleQueue
                         .filter(q => !sidebarSearch || q.formData.style_no?.toLowerCase().includes(sidebarSearch.toLowerCase()) || q.formData.product_name?.toLowerCase().includes(sidebarSearch.toLowerCase()))
-                        .map((q, idx) => {
+                        .map((q) => {
                           const realIdx = styleQueue.indexOf(q);
                           const isActive = realIdx === activeStyleIdx;
-                          const badgeClass = q.status === 'saved' ? 'bm-badge-saved' : q.status === 'error' ? 'bm-badge-unsaved' : isActive ? 'bm-badge-editing' : 'bm-badge-unsaved';
-                          const badgeLabel = q.status === 'saved' ? 'Saved' : q.status === 'error' ? 'Error' : isActive ? 'Editing' : 'Unsaved';
+                          const badgeClass =
+                            q.status === 'saved'
+                              ? 'bm-badge-saved'
+                              : q.status === 'error'
+                              ? 'bm-badge-error'
+                              : isActive
+                              ? 'bm-badge-editing'
+                              : q.status === 'editing'
+                              ? 'bm-badge-editing'
+                              : 'bm-badge-unsaved';
+                          const badgeLabel =
+                            q.status === 'saved'
+                              ? 'Saved'
+                              : q.status === 'error'
+                              ? 'Error'
+                              : q.status === 'editing'
+                              ? 'Editing'
+                              : isActive
+                              ? 'Editing'
+                              : 'Unsaved';
                           return (
                             <div
-                              key={q.sampleId}
+                              key={q.queueId || `${q.sampleId || 'style'}-${realIdx}`}
                               className={`bm-style-card ${isActive ? 'active' : ''}`}
                               onClick={() => { setActiveStyleIdx(realIdx); setMobilePanelView('editor'); }}
                             >
@@ -2619,6 +3122,32 @@ function BuyerMasters() {
                                 <div className="bm-style-card-name">{q.formData.product_name || '—'}</div>
                               </div>
                               <span className={`bm-badge ${badgeClass}`}>{badgeLabel}</span>
+                              <div className="bm-style-card-actions">
+                                <button
+                                  type="button"
+                                  className="bm-style-card-duplicate"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    handleDuplicateStyleVariant(realIdx);
+                                  }}
+                                  title="Duplicate style to create another finish / SKU variant"
+                                  aria-label={`Duplicate ${q.formData.style_no || `Style ${realIdx + 1}`}`}
+                                >
+                                  <Copy size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="bm-style-card-remove"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    handleRemoveStyleFromQueue(realIdx);
+                                  }}
+                                  title={q.existingId ? 'Delete saved style from Buyer Master' : 'Remove style from selected list'}
+                                  aria-label={`Remove ${q.formData.style_no || `Style ${realIdx + 1}`}`}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
                               <ChevronRight size={16} color="#94a3b8" className="bm-mobile-chevron" />
                             </div>
                           );
@@ -2677,6 +3206,15 @@ function BuyerMasters() {
                         </div>
                       </div>
                       <div className="bm-editor-nav">
+                        <button
+                          type="button"
+                          className="bm-duplicate-variant-btn"
+                          onClick={() => handleDuplicateStyleVariant(activeStyleIdx)}
+                          disabled={!activeItem}
+                          title="Duplicate this style to create another finish / SKU variant"
+                        >
+                          <Copy size={14} /> Duplicate Variant
+                        </button>
                         <button type="button" disabled={activeStyleIdx === 0} onClick={() => setActiveStyleIdx(i => i - 1)}>
                           <ChevronLeft size={14} /> Prev
                         </button>
@@ -2705,6 +3243,7 @@ function BuyerMasters() {
                             <div className="form-group">
                               <label className="form-label" style={{ fontWeight: 600 }}>Style No *</label>
                               <input
+                                ref={styleNoInputRef}
                                 required
                                 type="text"
                                 maxLength={100}
@@ -2749,6 +3288,7 @@ function BuyerMasters() {
                             <div className="form-group" style={{ gridColumn: '1 / -1' }}>
                               <label className="form-label" style={{ fontWeight: 600 }}>Product Name *</label>
                               <input
+                                ref={styleNoInputRef}
                                 required
                                 type="text"
                                 maxLength={100}
@@ -3019,10 +3559,20 @@ function BuyerMasters() {
                                 type="text"
                                 maxLength={150}
                                 className="form-input"
+                                style={{
+                                  borderColor: activeItem.fieldErrors?.leg_color ? '#dc2626' : undefined,
+                                  backgroundColor: activeItem.fieldErrors?.leg_color ? '#fff5f5' : undefined
+                                }}
                                 value={activeItem.formData.leg_color || ''}
                                 onChange={e => updateActiveField('leg_color', e.target.value)}
                                 placeholder="e.g. Matt Black, Brass Gold..."
                               />
+                              {activeItem.fieldErrors?.leg_color && (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#dc2626', fontSize: '0.78rem', marginTop: '4px' }}>
+                                  <AlertCircle size={13} style={{ flexShrink: 0 }} />
+                                  <span>{activeItem.fieldErrors.leg_color}</span>
+                                </div>
+                              )}
                             </div>
                             <div className="form-group">
                               <label className="form-label" style={{ fontWeight: 600 }}>Table Top Colour</label>
@@ -3030,10 +3580,20 @@ function BuyerMasters() {
                                 type="text"
                                 maxLength={150}
                                 className="form-input"
+                                style={{
+                                  borderColor: activeItem.fieldErrors?.table_top_color ? '#dc2626' : undefined,
+                                  backgroundColor: activeItem.fieldErrors?.table_top_color ? '#fff5f5' : undefined
+                                }}
                                 value={activeItem.formData.table_top_color || ''}
                                 onChange={e => updateActiveField('table_top_color', e.target.value)}
                                 placeholder="e.g. Natural Teak, Walnut, White Carrara..."
                               />
+                              {activeItem.fieldErrors?.table_top_color && (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#dc2626', fontSize: '0.78rem', marginTop: '4px' }}>
+                                  <AlertCircle size={13} style={{ flexShrink: 0 }} />
+                                  <span>{activeItem.fieldErrors.table_top_color}</span>
+                                </div>
+                              )}
                             </div>
 
                             <div className="bm-price-units-row" style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.75rem' }}>
@@ -3344,8 +3904,24 @@ function BuyerMasters() {
                                 <label className="form-label" style={{ fontWeight: 650 }}>Packaging Image</label>
                                 <CustomFileUpload icon={Package}
                                   singleFile={activeItem.packagingFile || null}
-                                  onChange={file => setStyleQueue(prev => { const n = [...prev]; n[activeStyleIdx] = { ...n[activeStyleIdx], packagingFile: file, status: 'editing' }; return n; })}
-                                  onRemoveNew={() => setStyleQueue(prev => { const n = [...prev]; n[activeStyleIdx] = { ...n[activeStyleIdx], packagingFile: null, status: 'editing' }; return n; })}
+                                  onChange={file => {
+                                    setBmIsDirty(true);
+                                    setStyleQueue(prev => {
+                                      const n = [...prev];
+                                      const errs = { ...(n[activeStyleIdx].fieldErrors || {}) };
+                                      delete errs.packaging_image;
+                                      n[activeStyleIdx] = { ...n[activeStyleIdx], packagingFile: file, status: 'editing', fieldErrors: errs, error: Object.keys(errs).length === 0 ? '' : n[activeStyleIdx].error };
+                                      return n;
+                                    });
+                                  }}
+                                  onRemoveNew={() => {
+                                    setBmIsDirty(true);
+                                    setStyleQueue(prev => {
+                                      const n = [...prev];
+                                      n[activeStyleIdx] = { ...n[activeStyleIdx], packagingFile: null, status: 'editing' };
+                                      return n;
+                                    });
+                                  }}
                                 />
                               </div>
 
@@ -3356,10 +3932,24 @@ function BuyerMasters() {
                                   existingFiles={[]}
                                   newFiles={activeItem.finishingFiles || []}
                                   onChange={files => {
+                                    setBmIsDirty(true);
                                     const mapped = files.map(f => ({ file: f, preview: URL.createObjectURL(f) }));
-                                    setStyleQueue(prev => { const n = [...prev]; n[activeStyleIdx] = { ...n[activeStyleIdx], finishingFiles: [...(n[activeStyleIdx].finishingFiles || []), ...mapped], status: 'editing' }; return n; });
+                                    setStyleQueue(prev => {
+                                      const n = [...prev];
+                                      const errs = { ...(n[activeStyleIdx].fieldErrors || {}) };
+                                      delete errs.finishing_images;
+                                      n[activeStyleIdx] = { ...n[activeStyleIdx], finishingFiles: [...(n[activeStyleIdx].finishingFiles || []), ...mapped], status: 'editing', fieldErrors: errs, error: Object.keys(errs).length === 0 ? '' : n[activeStyleIdx].error };
+                                      return n;
+                                    });
                                   }}
-                                  onRemoveNew={idx => setStyleQueue(prev => { const n = [...prev]; n[activeStyleIdx] = { ...n[activeStyleIdx], finishingFiles: n[activeStyleIdx].finishingFiles.filter((_, i) => i !== idx), status: 'editing' }; return n; })}
+                                  onRemoveNew={idx => {
+                                    setBmIsDirty(true);
+                                    setStyleQueue(prev => {
+                                      const n = [...prev];
+                                      n[activeStyleIdx] = { ...n[activeStyleIdx], finishingFiles: n[activeStyleIdx].finishingFiles.filter((_, i) => i !== idx), status: 'editing' };
+                                      return n;
+                                    });
+                                  }}
                                 />
                               </div>
                             </div>
@@ -3393,12 +3983,12 @@ function BuyerMasters() {
                         </button>
                       </div>
 
-                      {/* Desktop: Cancel + Save Current */}
+                      {/* Desktop: Cancel + Save Draft + Save Current + Save All */}
                       <button
                         type="button"
                         className="btn-secondary bm-desktop-only"
                         onClick={() => {
-                          if (isNewFormMode && bmIsDirty) {
+                          if (bmIsDirty && styleQueue.some(q => q.status !== 'saved')) {
                             bmConfirmExit('/buyer-masters');
                           } else {
                             closeModal();
@@ -3408,9 +3998,25 @@ function BuyerMasters() {
                       <button
                         type="button"
                         className="btn-secondary bm-desktop-only"
+                        onClick={() => bmHandleSaveDraft(true)}
+                        disabled={batchSaving || styleQueue.length === 0 || styleQueue.every(q => q.status === 'saved')}
+                        style={{
+                          borderColor: '#d97706',
+                          color: '#b45309',
+                          backgroundColor: '#fffbeb',
+                          opacity: (batchSaving || styleQueue.length === 0 || styleQueue.every(q => q.status === 'saved')) ? 0.5 : 1,
+                          gap: '5px',
+                          alignItems: 'center'
+                        }}
+                      >
+                        <FileEdit size={15} /> Save as Draft
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary bm-desktop-only"
                         onClick={handleSaveCurrentStyle}
-                        disabled={!activeItem || activeItem.status === 'saved'}
-                        style={{ borderColor: '#8b5a2b', color: '#8b5a2b', opacity: (!activeItem || activeItem.status === 'saved') ? 0.5 : 1 }}
+                        disabled={batchSaving || !activeItem || activeItem.status === 'saved'}
+                        style={{ borderColor: '#8b5a2b', color: '#8b5a2b', opacity: (batchSaving || !activeItem || activeItem.status === 'saved') ? 0.5 : 1 }}
                       >
                         {activeItem?.status === 'saved' ? '✓ Saved' : 'Save Current Style'}
                       </button>
@@ -3428,8 +4034,18 @@ function BuyerMasters() {
                       <button
                         type="button"
                         className="bm-mobile-save-btn bm-mobile-save-current"
+                        onClick={() => bmHandleSaveDraft(true)}
+                        disabled={batchSaving || styleQueue.length === 0 || styleQueue.every(q => q.status === 'saved')}
+                        style={{ borderColor: '#d97706', color: '#b45309', backgroundColor: '#fffbeb' }}
+                      >
+                        <FileEdit size={16} />
+                        Save as Draft
+                      </button>
+                      <button
+                        type="button"
+                        className="bm-mobile-save-btn bm-mobile-save-current"
                         onClick={handleSaveCurrentStyle}
-                        disabled={!activeItem || activeItem.status === 'saved'}
+                        disabled={batchSaving || !activeItem || activeItem.status === 'saved'}
                       >
                         <FileText size={16} />
                         {activeItem?.status === 'saved' ? '✓ Saved' : 'Save Current Style'}
@@ -3764,7 +4380,15 @@ function BuyerMasters() {
                     className={`mobile-card smooth-fade-in ${isRecentlyVisited ? 'card-recently-visited' : ''}`}
                     key={group.buyerId} 
                     ref={isRecentlyVisited ? setHighlightRef : null}
-                    onClick={() => openGroupedEdit(group)}
+                    onClick={() => {
+                      if (group.isDraft) {
+                        navigate('/buyer-masters/new', {
+                          state: { draftId: group.rawDraft.id, draftData: group.rawDraft.data }
+                        });
+                      } else {
+                        openGroupedEdit(group);
+                      }
+                    }}
                     style={{ backgroundColor: '#fff', cursor: 'pointer', flexDirection: 'column', gap: '0.75rem', padding: '1rem', border: '1px solid #e7e5e4', borderRadius: '16px', marginBottom: '0.75rem' }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
@@ -3773,11 +4397,11 @@ function BuyerMasters() {
                           {initials}
                         </div>
                         <div>
-                          <div style={{ fontWeight: 700, fontSize: '0.95rem', color: '#1e293b' }}>
+                          <div style={{ fontWeight: 700, fontSize: '0.95rem', color: group.isDraft ? '#b45309' : '#1e293b' }}>
                             {group.buyerName}
                           </div>
                           <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>
-                            Code: <strong>{group.buyerCode || '—'}</strong> · {group.totalStyles} Style{group.totalStyles > 1 ? 's' : ''}
+                            {group.isDraft ? 'Draft' : `Code: ${group.buyerCode || '—'}`} · {group.totalStyles} Style{group.totalStyles > 1 ? 's' : ''}
                           </div>
                         </div>
                       </div>
@@ -3792,25 +4416,58 @@ function BuyerMasters() {
                         </strong>
                       </div>
                       <div onClick={e => e.stopPropagation()} style={{ display: 'flex', gap: '0.4rem' }}>
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setExportModalGroup(group);
-                          }}
-                          style={{ padding: '0.25rem 0.5rem', color: '#16a34a', borderColor: '#86efac' }}
-                        >
-                          <FileSpreadsheet size={15} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          onClick={(e) => { e.stopPropagation(); openGroupedEdit(group); }}
-                          style={{ padding: '0.25rem 0.6rem', fontSize: '0.78rem' }}
-                        >
-                          Edit
-                        </button>
+                        {group.isDraft ? (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate('/buyer-masters/new', {
+                                  state: { draftId: group.rawDraft.id, draftData: group.rawDraft.data }
+                                });
+                              }}
+                              style={{ padding: '0.25rem 0.6rem', fontSize: '0.78rem', backgroundColor: '#fef3c7', borderColor: '#fde68a', color: '#92400e' }}
+                            >
+                              Resume
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (window.confirm(`Discard draft for "${group.buyerName}"?`)) {
+                                  deleteDraft(group.id);
+                                }
+                              }}
+                              style={{ padding: '0.25rem 0.6rem', fontSize: '0.78rem', color: '#dc2626', borderColor: '#fca5a5' }}
+                            >
+                              Discard
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExportModalGroup(group);
+                              }}
+                              style={{ padding: '0.25rem 0.5rem', color: '#16a34a', borderColor: '#86efac' }}
+                            >
+                              <FileSpreadsheet size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={(e) => { e.stopPropagation(); openGroupedEdit(group); }}
+                              style={{ padding: '0.25rem 0.6rem', fontSize: '0.78rem' }}
+                            >
+                              Edit
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -4213,7 +4870,7 @@ function BuyerMasters() {
                 </thead>
                 <tbody>
                   {styleQueue.map((q, i) => (
-                    <tr key={i}>
+                    <tr key={q.queueId || i}>
                       <td><strong>{i + 1}</strong></td>
                       <td><span className="navbar-role-badge admin-badge">{q.formData.style_no || '—'}</span></td>
                       <td>{q.formData.product_name || '—'}</td>
@@ -4222,7 +4879,7 @@ function BuyerMasters() {
                       <td>{q.formData.units || 1}</td>
                       <td><strong>${parseFloat(q.formData.total_amount || 0).toFixed(2)}</strong></td>
                       <td>
-                        <span className={`bm-badge ${q.status === 'saved' ? 'bm-badge-saved' : q.status === 'error' ? 'bm-badge-unsaved' : 'bm-badge-editing'}`}>
+                        <span className={`bm-badge ${q.status === 'saved' ? 'bm-badge-saved' : q.status === 'error' ? 'bm-badge-error' : 'bm-badge-editing'}`}>
                           {q.status}
                         </span>
                       </td>

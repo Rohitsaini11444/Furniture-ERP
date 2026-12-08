@@ -48,6 +48,85 @@
         'user': ['account', 'login', 'contractor', 'permission', 'group', 'auth']
       };
 
+      function normalizeSearchText(str) {
+        return (str || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      }
+
+      function buildSearchTerms(label) {
+        let keywords = [label];
+        Object.keys(KEYWORD_MAP).forEach(function(key) {
+          if (label.includes(key)) {
+            keywords = keywords.concat(KEYWORD_MAP[key]);
+          }
+        });
+        return normalizeSearchText(keywords.join(' '));
+      }
+
+      function countQueryOverlap(label, queryWords) {
+        if (!queryWords.length || !label) return 0;
+        const labelWords = label.split(' ');
+        let score = 0;
+        for (let i = 0; i < queryWords.length; i++) {
+          const qw = queryWords[i];
+          if (!qw) continue;
+          let best = 0;
+          for (let j = 0; j < labelWords.length; j++) {
+            const lw = labelWords[j];
+            if (lw === qw) {
+              best = 3;
+              break;
+            } else if (lw.startsWith(qw) || qw.startsWith(lw)) {
+              if (best < 2) best = 2;
+            } else if (lw.includes(qw)) {
+              if (best < 1) best = 1;
+            }
+          }
+          score += best;
+        }
+        return score;
+      }
+
+      function scoreMatch(label, terms, query, queryWords, origOrder) {
+        if (!query) {
+          return { tier: 0, pos: 0, overlap: 0, len: label.length, origOrder: origOrder };
+        }
+        if (label === query) {
+          return { tier: 0, pos: 0, overlap: 0, len: label.length, origOrder: origOrder };
+        }
+        if (label.startsWith(query)) {
+          return { tier: 1, pos: 0, overlap: 0, len: label.length, origOrder: origOrder };
+        }
+        const wordPos = (' ' + label).indexOf(' ' + query);
+        if (wordPos >= 0) {
+          return { tier: 2, pos: wordPos, overlap: 0, len: label.length, origOrder: origOrder };
+        }
+        const subPos = label.indexOf(query);
+        if (subPos >= 0) {
+          return { tier: 3, pos: subPos, overlap: 0, len: label.length, origOrder: origOrder };
+        }
+        if (queryWords.length > 1 && queryWords.every(function(w) { return label.includes(w); })) {
+          return { tier: 4, pos: 0, overlap: 0, len: label.length, origOrder: origOrder };
+        }
+        if (terms.includes(query)) {
+          return {
+            tier: 5,
+            pos: 0,
+            overlap: countQueryOverlap(label, queryWords),
+            len: label.length,
+            origOrder: origOrder
+          };
+        }
+        return null;
+      }
+
+      function compareMatch(a, b) {
+        if (a.tier !== b.tier) return a.tier - b.tier;
+        if ((a.tier === 2 || a.tier === 3) && a.pos !== b.pos) return a.pos - b.pos;
+        if (a.tier === 5 && a.overlap !== b.overlap) return b.overlap - a.overlap;
+        if (a.len !== b.len) return a.len - b.len;
+        return a.origOrder - b.origOrder;
+      }
+
       function initSidebarFilter() {
         const input = document.getElementById('sidebar-search-input');
         const clearBtn = document.getElementById('sidebar-search-clear');
@@ -59,21 +138,65 @@
         // Enhance links with searchable metadata
         const links = navContent.querySelectorAll('a');
         links.forEach(function(link) {
-          const rawText = link.innerText.trim().toLowerCase();
-          let keywords = [rawText];
-          
-          Object.keys(KEYWORD_MAP).forEach(function(key) {
-            if (rawText.includes(key)) {
-              keywords = keywords.concat(KEYWORD_MAP[key]);
-            }
-          });
+          const rawText = normalizeSearchText(link.textContent);
+          link.setAttribute('data-search-terms', buildSearchTerms(rawText));
+        });
 
-          link.setAttribute('data-search-terms', keywords.join(' '));
+        const rawItems = navContent.querySelectorAll('tr, li, div.model-row, div.app-list-item');
+        const itemRecords = [];
+        const recordByEl = new Map();
+
+        if (rawItems.length > 0) {
+          rawItems.forEach(function(item, idx) {
+            const link = item.querySelector('th a, a');
+            if (!link) return;
+            const label = normalizeSearchText(link.textContent);
+            const terms = normalizeSearchText(link.getAttribute('data-search-terms') || label);
+            const rec = {
+              el: item,
+              parent: item.parentElement,
+              label: label,
+              terms: terms,
+              origOrder: idx,
+              visible: true,
+              match: null
+            };
+            itemRecords.push(rec);
+            recordByEl.set(item, rec);
+          });
+        } else {
+          links.forEach(function(link, idx) {
+            const container = link.closest('li') || link.closest('tr') || link;
+            const label = normalizeSearchText(link.textContent);
+            const terms = normalizeSearchText(link.getAttribute('data-search-terms') || label);
+            const rec = {
+              el: container,
+              parent: container.parentElement,
+              label: label,
+              terms: terms,
+              origOrder: idx,
+              visible: true,
+              match: null
+            };
+            itemRecords.push(rec);
+            recordByEl.set(container, rec);
+          });
+        }
+
+        const modules = Array.from(navContent.querySelectorAll('.module, section, div.app-list-module')).map(function(mod, idx) {
+          return {
+            el: mod,
+            parent: mod.parentElement,
+            origOrder: idx,
+            visibleCount: 0,
+            bestMatch: null
+          };
         });
 
         input.addEventListener('input', function() {
-          const query = this.value.trim().toLowerCase();
-          
+          const query = normalizeSearchText(this.value);
+          const queryWords = query ? query.split(' ').filter(Boolean) : [];
+
           if (query.length > 0) {
             sessionStorage.setItem('django_admin_sidebar_query', query);
             clearBtn.style.display = 'block';
@@ -84,47 +207,88 @@
           }
 
           let matchedCount = 0;
+          const itemsByParent = new Map();
 
-          // Target list elements or table rows in Django admin nav sidebar
-          const items = navContent.querySelectorAll('tr, li, div.model-row, div.app-list-item');
-          
-          if (items.length > 0) {
-            items.forEach(function(item) {
-              const link = item.querySelector('a');
-              if (!link) return;
-              
-              const searchTerms = (link.getAttribute('data-search-terms') || link.innerText).toLowerCase();
-              
-              if (query === '' || searchTerms.includes(query)) {
-                item.style.display = '';
-                matchedCount++;
-              } else {
-                item.style.display = 'none';
-              }
-            });
-          } else {
-            // Fallback for direct link lists
-            links.forEach(function(link) {
-              const searchTerms = (link.getAttribute('data-search-terms') || link.innerText).toLowerCase();
-              const container = link.closest('li') || link.closest('tr') || link;
-              if (query === '' || searchTerms.includes(query)) {
-                container.style.display = '';
-                matchedCount++;
-              } else {
-                container.style.display = 'none';
-              }
-            });
-          }
-
-          // Show/Hide App Section Containers (Modules)
-          const modules = navContent.querySelectorAll('.module, section, div.app-list-module');
-          modules.forEach(function(mod) {
-            const visibleItems = mod.querySelectorAll('tr:not([style*="display: none"]), li:not([style*="display: none"])');
-            if (query !== '' && visibleItems.length === 0) {
-              mod.style.display = 'none';
+          itemRecords.forEach(function(rec) {
+            const match = scoreMatch(rec.label, rec.terms, query, queryWords, rec.origOrder);
+            if (query === '' || match) {
+              rec.el.style.display = '';
+              rec.visible = true;
+              rec.match = match;
+              matchedCount++;
             } else {
-              mod.style.display = '';
+              rec.el.style.display = 'none';
+              rec.visible = false;
+              rec.match = {
+                tier: 999,
+                pos: 9999,
+                overlap: -1,
+                len: 9999,
+                origOrder: rec.origOrder
+              };
             }
+
+            if (rec.parent) {
+              if (!itemsByParent.has(rec.parent)) {
+                itemsByParent.set(rec.parent, []);
+              }
+              itemsByParent.get(rec.parent).push(rec);
+            }
+          });
+
+          itemsByParent.forEach(function(group, parent) {
+            group.sort(function(a, b) {
+              return query === '' ? (a.origOrder - b.origOrder) : compareMatch(a.match, b.match);
+            });
+            group.forEach(function(rec) {
+              parent.appendChild(rec.el);
+            });
+          });
+
+          const modulesByParent = new Map();
+          modules.forEach(function(mod) {
+            mod.visibleCount = 0;
+            mod.bestMatch = null;
+            const childItems = mod.el.querySelectorAll('tr, li, div.model-row, div.app-list-item');
+            childItems.forEach(function(child) {
+              const rec = recordByEl.get(child);
+              if (rec && rec.visible) {
+                mod.visibleCount++;
+                if (query !== '' && rec.match && (!mod.bestMatch || compareMatch(rec.match, mod.bestMatch) < 0)) {
+                  mod.bestMatch = rec.match;
+                }
+              }
+            });
+
+            if (query !== '' && mod.visibleCount === 0) {
+              mod.el.style.display = 'none';
+            } else {
+              mod.el.style.display = '';
+            }
+
+            if (mod.parent) {
+              if (!modulesByParent.has(mod.parent)) {
+                modulesByParent.set(mod.parent, []);
+              }
+              modulesByParent.get(mod.parent).push(mod);
+            }
+          });
+
+          modulesByParent.forEach(function(group, parent) {
+            group.sort(function(a, b) {
+              if (query === '') return a.origOrder - b.origOrder;
+              const aVisible = a.visibleCount > 0;
+              const bVisible = b.visibleCount > 0;
+              if (aVisible !== bVisible) return aVisible ? -1 : 1;
+              if (aVisible && a.bestMatch && b.bestMatch) {
+                const cmp = compareMatch(a.bestMatch, b.bestMatch);
+                if (cmp !== 0) return cmp;
+              }
+              return a.origOrder - b.origOrder;
+            });
+            group.forEach(function(mod) {
+              parent.appendChild(mod.el);
+            });
           });
 
           if (query.length > 0) {
