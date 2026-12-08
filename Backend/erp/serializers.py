@@ -1,6 +1,6 @@
 import re
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.contrib.auth import authenticate
 from django.db.models import Q, Sum
@@ -19,6 +19,70 @@ from .models import (
     StoreRequisition, StoreStockAdjustment,
     Notification, AuditLog
 )
+
+
+# ─────────────────────────────── Quantity & Unit Validation Helpers ──────────────────────────────────────
+
+WHOLE_NUMBER_UNITS = {
+    'pcs', 'pc', 'piece', 'pieces',
+    'nos', 'no', 'no.',
+    'item', 'items',
+    'set', 'sets',
+    'unit', 'units',
+    'pair', 'pairs',
+    'box', 'boxes',
+    'ctn', 'ctns',
+}
+
+
+def is_whole_number_unit(unit):
+    """Return True for countable/sample units that must be whole integers (no decimals)."""
+    u = (unit or 'pcs').strip().lower()
+    if not u:
+        return True
+    return u in WHOLE_NUMBER_UNITS
+
+
+def parse_and_validate_qty(raw_val, field_label, unit='pcs', allow_zero=True, max_val=Decimal('9999999999.99')):
+    """
+    Parse a numeric quantity into Decimal and enforce non-negative, precision,
+    and whole-number rules for countable/sample units (e.g. pcs, nos, set).
+    Returns (Decimal_value, error_message_or_None).
+    """
+    if isinstance(raw_val, bool):
+        return None, f"{field_label} must be a valid number."
+
+    if raw_val is None or str(raw_val).strip() == '':
+        return (Decimal('0'), None) if allow_zero else (None, f"{field_label} is required.")
+
+    try:
+        val = Decimal(str(raw_val).strip())
+    except (InvalidOperation, ValueError, TypeError):
+        return None, f"{field_label} must be a valid number."
+
+    if not val.is_finite():
+        return None, f"{field_label} must be a finite number."
+    if val < Decimal('0'):
+        return None, f"{field_label} cannot be negative."
+    if not allow_zero and val <= Decimal('0'):
+        return None, f"{field_label} must be greater than 0."
+    if max_val is not None and val > max_val:
+        return None, f"{field_label} cannot exceed {max_val}."
+
+    unit_display = (unit or 'pcs').strip() or 'pcs'
+    if is_whole_number_unit(unit_display):
+        if val % Decimal('1') != Decimal('0'):
+            whole_floor = int(val)
+            return None, (
+                f"{field_label} cannot be in decimals ({val}) for '{unit_display}'. "
+                f"Please enter a whole number (e.g. {whole_floor} or {whole_floor + 1})."
+            )
+        return val.to_integral_value(), None
+
+    if val.normalize().as_tuple().exponent < -2:
+        return None, f"{field_label} cannot have more than 2 decimal places."
+
+    return val, None
 
 
 # ─────────────────────────────── Relative Media Fields & Utilities ───────────────────────────────────────
@@ -1260,6 +1324,29 @@ class SupplierPOItemDefectSerializer(serializers.ModelSerializer):
                 imgs.append(du)
         return imgs
 
+    def validate(self, attrs):
+        po_item = attrs.get('po_item') or (self.instance.po_item if self.instance else None)
+        qty = attrs.get('quantity')
+        if qty is not None:
+            unit = (po_item.unit if po_item else None) or 'pcs'
+            parsed_qty, err = parse_and_validate_qty(
+                qty, 'Rejected quantity', unit=unit, allow_zero=False, max_val=Decimal('99999999.99')
+            )
+            if err:
+                raise serializers.ValidationError({'quantity': [err]})
+            attrs['quantity'] = parsed_qty
+            if po_item and not self.instance:
+                ordered = po_item.quantity or Decimal('0')
+                prev_passed = po_item.passed_quantity or Decimal('0')
+                remaining = max(Decimal('0'), ordered - prev_passed)
+                if parsed_qty > remaining + Decimal('0.0001'):
+                    raise serializers.ValidationError({
+                        'quantity': [
+                            f"Rejected quantity ({parsed_qty}) cannot exceed outstanding balance ({remaining}) for '{po_item.description}'."
+                        ]
+                    })
+        return attrs
+
     def create(self, validated_data):
         validated_data['reported_by'] = self.context['request'].user
         return super().create(validated_data)
@@ -1287,6 +1374,26 @@ class SupplierPOItemSerializer(serializers.ModelSerializer):
         if value > Decimal('99999999.99'):
             raise serializers.ValidationError("Rate cannot exceed 99,999,999.99 (max 10 integer digits + 2 decimals).")
         return value
+
+    def validate(self, attrs):
+        unit = attrs.get('unit') or (self.instance.unit if self.instance else 'pcs')
+        qty = attrs.get('quantity')
+        if qty is not None:
+            parsed_qty, err = parse_and_validate_qty(
+                qty, 'Quantity', unit=unit, allow_zero=False, max_val=Decimal('999999.00')
+            )
+            if err:
+                raise serializers.ValidationError({'quantity': [err]})
+            attrs['quantity'] = parsed_qty
+        passed_qty = attrs.get('passed_quantity')
+        if passed_qty is not None:
+            parsed_passed, err = parse_and_validate_qty(
+                passed_qty, 'Passed quantity', unit=unit, allow_zero=True, max_val=Decimal('999999.00')
+            )
+            if err:
+                raise serializers.ValidationError({'passed_quantity': [err]})
+            attrs['passed_quantity'] = parsed_passed
+        return attrs
 
 
 class SupplierDropdownSerializer(serializers.ModelSerializer):
@@ -2586,6 +2693,21 @@ class GateInwardReceiptSerializer(serializers.ModelSerializer):
         model = GateInwardReceipt
         fields = '__all__'
         read_only_fields = ['id', 'created_at']
+
+    def validate(self, attrs):
+        po_item = attrs.get('po_item') or (self.instance.po_item if self.instance else None)
+        unit = (po_item.unit if po_item else None) or 'pcs'
+        for field_name, label in [
+            ('passed_qty', 'Passed Qty'),
+            ('rejected_qty', 'Rejected Qty'),
+            ('received_qty', 'Received Qty'),
+        ]:
+            if field_name in attrs and attrs[field_name] is not None:
+                parsed, err = parse_and_validate_qty(attrs[field_name], label, unit=unit, allow_zero=True)
+                if err:
+                    raise serializers.ValidationError({field_name: [err]})
+                attrs[field_name] = parsed
+        return attrs
 
 
 

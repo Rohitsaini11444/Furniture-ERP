@@ -1,7 +1,7 @@
 import uuid
 import csv
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import io
 from io import BytesIO
 import json
@@ -31,6 +31,7 @@ from reportlab.pdfgen import canvas as rl_canvas
 from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.models import Case, Count, DecimalField, IntegerField, OuterRef, Q, Subquery, Sum, Value, When
@@ -90,8 +91,71 @@ from .serializers import (
     SupplierPOListSerializer, SupplierPOSerializer, SupplierSerializer,
     SupplierTaxInvoiceItemSerializer, SupplierTaxInvoiceSerializer,
     UnitWorkReallocationSerializer, UserMinimalSerializer, UserSerializer,
-    UserSessionSerializer, AuditLogSerializer
+    UserSessionSerializer, AuditLogSerializer, parse_and_validate_qty
 )
+
+
+def _parse_iso_date_or_default(raw_val, default_date, field_label):
+    """Parse YYYY-MM-DD string (or date instance) into date, returning (date_obj, err_msg)."""
+    if raw_val is None or raw_val == '':
+        return default_date, None
+    if hasattr(raw_val, 'year') and hasattr(raw_val, 'month') and hasattr(raw_val, 'day'):
+        return raw_val, None
+    try:
+        return datetime.strptime(str(raw_val).strip(), '%Y-%m-%d').date(), None
+    except ValueError:
+        return None, f"{field_label} must be a valid date in YYYY-MM-DD format."
+
+
+def _parse_optional_decimal(raw_val, field_label):
+    """Parse optional non-negative Decimal, returning (Decimal_or_None, err_msg)."""
+    if raw_val is None or str(raw_val).strip() == '':
+        return None, None
+    try:
+        val = Decimal(str(raw_val).strip())
+    except (InvalidOperation, ValueError, TypeError):
+        return None, f"{field_label} must be a valid number."
+    if not val.is_finite() or val < Decimal('0'):
+        return None, f"{field_label} must be a non-negative number."
+    return val, None
+
+
+def _validate_single_inward_item(po_item, raw_passed, raw_rejected):
+    """
+    Validate passed and rejected quantities for a single SupplierPOItem against
+    unit integer rules and remaining PO balance.
+    Returns (passed_qty, rejected_qty, err_dict_or_None).
+    """
+    unit = (po_item.unit if po_item else None) or 'pcs'
+    passed_qty, p_err = parse_and_validate_qty(
+        raw_passed, 'Passed Qty', unit=unit, allow_zero=True, max_val=Decimal('9999999999.99')
+    )
+    rejected_qty, r_err = parse_and_validate_qty(
+        raw_rejected, 'Rejected Qty', unit=unit, allow_zero=True, max_val=Decimal('9999999999.99')
+    )
+    if p_err or r_err:
+        errs = {}
+        if p_err:
+            errs['passed_qty'] = p_err
+        if r_err:
+            errs['rejected_qty'] = r_err
+        errs['message'] = p_err or r_err
+        return None, None, errs
+
+    if passed_qty == Decimal('0') and rejected_qty == Decimal('0'):
+        return passed_qty, rejected_qty, None
+
+    ordered = po_item.quantity or Decimal('0')
+    prev_passed = po_item.passed_quantity or Decimal('0')
+    remaining = max(Decimal('0'), ordered - prev_passed)
+    if (passed_qty + rejected_qty) > remaining + Decimal('0.0001'):
+        msg = (
+            f"Total received quantity ({passed_qty + rejected_qty}) exceeds outstanding balance "
+            f"({remaining}) for '{po_item.description}'."
+        )
+        return None, None, {'passed_qty': msg, 'message': msg}
+
+    return passed_qty, rejected_qty, None
 
 
 def add_centered_image(ws, cell_address, xl_img):
@@ -2018,201 +2082,352 @@ class SupplierPOViewSet(viewsets.ModelViewSet):
         Generates 1 single combined Debit Note for all rejected SKUs in the round.
         """
         po = self.get_object()
-        data = request.data
+        if po.status == 'Cancelled':
+            return Response(
+                {'detail': 'Cannot record a delivery installment for a Cancelled Purchase Order.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
+        data = request.data
         raw_items = data.get('items', [])
         if isinstance(raw_items, str):
             try:
                 items_payload = json.loads(raw_items)
             except Exception:
-                items_payload = []
+                return Response(
+                    {'detail': 'Invalid items payload format.'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
         else:
             items_payload = raw_items
 
-        if not items_payload:
-            return Response({'detail': 'No line items provided for this delivery installment.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not isinstance(items_payload, list) or not items_payload:
+            return Response(
+                {'detail': 'No line items provided for this delivery installment.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
+        today = timezone.now().date()
         invoice_no = str(data.get('supplier_invoice_no', '')).strip()
-        invoice_date = data.get('supplier_invoice_date') or timezone.now().date()
-        invoice_amount = Decimal(str(data.get('supplier_invoice_amount', 0))) if data.get('supplier_invoice_amount') else None
+        if len(invoice_no) > 100:
+            return Response(
+                {
+                    'detail': 'Supplier Invoice / Delivery Challan No. cannot exceed 100 characters.',
+                    'supplier_invoice_no': ['Cannot exceed 100 characters.']
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        invoice_date, inv_date_err = _parse_iso_date_or_default(
+            data.get('supplier_invoice_date'), today, 'Supplier invoice date'
+        )
+        if inv_date_err:
+            return Response(
+                {'detail': inv_date_err, 'supplier_invoice_date': [inv_date_err]},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        receipt_date, rcpt_date_err = _parse_iso_date_or_default(
+            data.get('receipt_date'), today, 'Receipt date'
+        )
+        if rcpt_date_err:
+            return Response(
+                {'detail': rcpt_date_err, 'receipt_date': [rcpt_date_err]},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        invoice_amount, inv_amt_err = _parse_optional_decimal(
+            data.get('supplier_invoice_amount'), 'Supplier invoice amount'
+        )
+        if inv_amt_err:
+            return Response(
+                {'detail': inv_amt_err, 'supplier_invoice_amount': [inv_amt_err]},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         vehicle_no = str(data.get('vehicle_no', '')).strip()
+        if len(vehicle_no) > 100:
+            return Response(
+                {'detail': 'Vehicle / Truck No. cannot exceed 100 characters.', 'vehicle_no': ['Cannot exceed 100 characters.']},
+                status=status.HTTP_400_BAD_REQUEST
+            )
         driver_contact = str(data.get('driver_contact', '')).strip()
-        receipt_date = data.get('receipt_date') or timezone.now().date()
+        if len(driver_contact) > 100:
+            return Response(
+                {'detail': 'Driver contact cannot exceed 100 characters.', 'driver_contact': ['Cannot exceed 100 characters.']},
+                status=status.HTTP_400_BAD_REQUEST
+            )
         notes = str(data.get('notes', '')).strip()
 
-        # Compute next Round Number and GRN Number for this PO
-        existing_grns = list(GateInwardReceipt.objects.filter(supplier_po=po).values_list('grn_number', flat=True).distinct())
-        existing_grns = [g for g in existing_grns if g]
-        round_number = len(existing_grns) + 1
-        grn_number = f"GRN-{po.po_number}-R{round_number}"
-
-        created_receipts = []
-        all_rejected_items = []
+        # Pre-validate all line items before making any database writes
+        item_errors = []
+        validated_items = []
+        cumulative_by_item = {}
 
         for idx, item_data in enumerate(items_payload):
+            if not isinstance(item_data, dict):
+                item_errors.append({
+                    'row': idx + 1,
+                    'po_item': None,
+                    'message': f"Line item #{idx + 1} must be an object."
+                })
+                continue
+
             po_item_id = item_data.get('po_item')
-            passed_qty = Decimal(str(item_data.get('passed_qty', 0)))
-            rejected_qty = Decimal(str(item_data.get('rejected_qty', 0)))
+            po_item = None
+            if po_item_id:
+                try:
+                    po_item = po.items.filter(id=po_item_id).first()
+                except (DjangoValidationError, ValueError, TypeError):
+                    po_item = None
 
-            if passed_qty == 0 and rejected_qty == 0:
-                continue
-
-            po_item = po.items.filter(id=po_item_id).first()
             if not po_item:
+                item_errors.append({
+                    'row': idx + 1,
+                    'po_item': po_item_id,
+                    'message': f"Line item #{idx + 1} was not found on PO {po.po_number}."
+                })
                 continue
 
-            # Update PO Item passed quantity
-            po_item.passed_quantity = (po_item.passed_quantity or Decimal('0')) + passed_qty
-            po_item.save()
-
-            # Create Inward Receipt record for this item
-            receipt = GateInwardReceipt.objects.create(
-                grn_number=grn_number,
-                round_number=round_number,
-                supplier_po=po,
-                po_item=po_item,
-                receipt_date=receipt_date,
-                challan_no=invoice_no,
-                supplier_invoice_no=invoice_no,
-                supplier_invoice_date=invoice_date,
-                supplier_invoice_amount=invoice_amount,
-                vehicle_no=vehicle_no,
-                driver_contact=driver_contact,
-                received_qty=passed_qty + rejected_qty,
-                passed_qty=passed_qty,
-                rejected_qty=rejected_qty,
-                notes=notes or item_data.get('remark', ''),
-                inspected_by=request.user if request.user.is_authenticated else None
+            passed_qty, rejected_qty, qty_errs = _validate_single_inward_item(
+                po_item,
+                item_data.get('passed_qty', 0),
+                item_data.get('rejected_qty', 0)
             )
-            created_receipts.append(receipt)
+            if qty_errs:
+                desc_prefix = f"{po_item.description}: " if po_item.description else ""
+                err_entry = {
+                    'row': idx + 1,
+                    'po_item': str(po_item.id),
+                    'description': po_item.description,
+                    'message': f"{desc_prefix}{qty_errs['message']}" if po_item.description and po_item.description not in qty_errs['message'] else qty_errs['message']
+                }
+                if 'passed_qty' in qty_errs:
+                    err_entry['passed_qty'] = qty_errs['passed_qty']
+                if 'rejected_qty' in qty_errs:
+                    err_entry['rejected_qty'] = qty_errs['rejected_qty']
+                item_errors.append(err_entry)
+                continue
 
-            # Raw Stock Addition (Consolidated by PO Item)
-            if passed_qty > 0:
-                words = po_item.description.split()
-                style = words[0] if words else "RAW-ITEM"
-                item_name = po_item.description[:100] if po_item.description else "Raw Furniture Item"
+            if passed_qty == Decimal('0') and rejected_qty == Decimal('0'):
+                continue
 
-                raw_stock, _ = StockItem.objects.get_or_create(
-                    stock_type='raw',
-                    po_item=po_item,
-                    defaults={
-                        'buyer': po_item.buyer,
-                        'style_no': style,
-                        'item_name': item_name,
-                        'quantity': Decimal('0'),
-                        'unit': po_item.unit or 'pcs',
-                        'unit_price': po_item.rate,
-                        'location': 'Main Gate Raw Store',
-                        'status': 'In Stock',
-                        'remarks': f"PO #{po.po_number} Consolidated Inward Raw Stock"
-                    }
+            # Guard against duplicate rows for the same po_item exceeding balance
+            item_key = str(po_item.id)
+            cumulative_by_item[item_key] = cumulative_by_item.get(item_key, Decimal('0')) + passed_qty + rejected_qty
+            ordered = po_item.quantity or Decimal('0')
+            prev_passed = po_item.passed_quantity or Decimal('0')
+            remaining = max(Decimal('0'), ordered - prev_passed)
+            if cumulative_by_item[item_key] > remaining + Decimal('0.0001'):
+                msg = (
+                    f"Total received quantity ({cumulative_by_item[item_key]}) exceeds outstanding balance "
+                    f"({remaining}) for '{po_item.description}'."
                 )
-                raw_stock.quantity += passed_qty
-                raw_stock.status = 'In Stock'
-                raw_stock.save()
+                item_errors.append({
+                    'row': idx + 1,
+                    'po_item': item_key,
+                    'description': po_item.description,
+                    'passed_qty': msg,
+                    'message': msg
+                })
+                continue
 
-            # Rejections Logging & Defect Images
-            if rejected_qty > 0:
-                remark = item_data.get('remark') or notes or 'Gate inspection rejected pieces'
-                defect_file = request.FILES.get(f'defect_image_{po_item_id}') or request.FILES.get(f'defect_image_{idx}')
-                
-                defect_obj = SupplierPOItemDefect.objects.create(
+            validated_items.append({
+                'idx': idx,
+                'po_item': po_item,
+                'po_item_id': po_item_id,
+                'passed_qty': passed_qty,
+                'rejected_qty': rejected_qty,
+                'remark': str(item_data.get('remark') or '').strip()
+            })
+
+        if item_errors:
+            return Response(
+                {
+                    'detail': ' | '.join(e['message'] for e in item_errors),
+                    'item_errors': item_errors
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not validated_items:
+            return Response(
+                {'detail': 'Please enter passed or rejected quantities (> 0) for at least one line item.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        with transaction.atomic():
+            # Compute next Round Number and GRN Number for this PO
+            existing_grns = list(GateInwardReceipt.objects.filter(supplier_po=po).values_list('grn_number', flat=True).distinct())
+            existing_grns = [g for g in existing_grns if g]
+            round_number = len(existing_grns) + 1
+            grn_number = f"GRN-{po.po_number}-R{round_number}"
+
+            created_receipts = []
+            all_rejected_items = []
+
+            for v_item in validated_items:
+                idx = v_item['idx']
+                po_item = v_item['po_item']
+                po_item_id = v_item['po_item_id']
+                passed_qty = v_item['passed_qty']
+                rejected_qty = v_item['rejected_qty']
+                item_remark = v_item['remark']
+
+                # Update PO Item passed quantity
+                po_item.passed_quantity = (po_item.passed_quantity or Decimal('0')) + passed_qty
+                po_item.save()
+
+                # Create Inward Receipt record for this item
+                receipt = GateInwardReceipt.objects.create(
+                    grn_number=grn_number,
+                    round_number=round_number,
+                    supplier_po=po,
                     po_item=po_item,
-                    reported_by=request.user if request.user.is_authenticated else None,
-                    quantity=rejected_qty,
-                    defective_image=defect_file,
-                    remark=remark
+                    receipt_date=receipt_date,
+                    challan_no=invoice_no,
+                    supplier_invoice_no=invoice_no,
+                    supplier_invoice_date=invoice_date,
+                    supplier_invoice_amount=invoice_amount,
+                    vehicle_no=vehicle_no,
+                    driver_contact=driver_contact,
+                    received_qty=passed_qty + rejected_qty,
+                    passed_qty=passed_qty,
+                    rejected_qty=rejected_qty,
+                    notes=notes or item_remark,
+                    inspected_by=request.user if request.user.is_authenticated else None
                 )
-                if defect_file:
-                    SupplierPOItemDefectImage.objects.create(
-                        defect=defect_obj,
-                        image=defect_file
+                created_receipts.append(receipt)
+
+                # Raw Stock Addition (Consolidated by PO Item)
+                if passed_qty > 0:
+                    words = po_item.description.split()
+                    style = words[0] if words else "RAW-ITEM"
+                    item_name = po_item.description[:100] if po_item.description else "Raw Furniture Item"
+
+                    raw_stock, _ = StockItem.objects.get_or_create(
+                        stock_type='raw',
+                        po_item=po_item,
+                        defaults={
+                            'buyer': po_item.buyer,
+                            'style_no': style,
+                            'item_name': item_name,
+                            'quantity': Decimal('0'),
+                            'unit': po_item.unit or 'pcs',
+                            'unit_price': po_item.rate,
+                            'location': 'Main Gate Raw Store',
+                            'status': 'In Stock',
+                            'remarks': f"PO #{po.po_number} Consolidated Inward Raw Stock"
+                        }
+                    )
+                    raw_stock.quantity += passed_qty
+                    raw_stock.status = 'In Stock'
+                    raw_stock.save()
+
+                # Rejections Logging & Defect Images
+                if rejected_qty > 0:
+                    remark = item_remark or notes or 'Gate inspection rejected pieces'
+                    defect_file = request.FILES.get(f'defect_image_{po_item_id}') or request.FILES.get(f'defect_image_{idx}')
+
+                    defect_obj = SupplierPOItemDefect.objects.create(
+                        po_item=po_item,
+                        reported_by=request.user if request.user.is_authenticated else None,
+                        quantity=rejected_qty,
+                        defective_image=defect_file,
+                        remark=remark
+                    )
+                    if defect_file:
+                        SupplierPOItemDefectImage.objects.create(
+                            defect=defect_obj,
+                            image=defect_file
+                        )
+
+                    unit_rate = po_item.rate or Decimal('0')
+                    subtotal = round(rejected_qty * unit_rate, 2)
+                    all_rejected_items.append({
+                        'po_item': po_item,
+                        'rejected_qty': rejected_qty,
+                        'unit_rate': unit_rate,
+                        'subtotal': subtotal,
+                        'remark': remark
+                    })
+
+            # Generate ONE Combined Debit Note for all rejected SKUs in this shipment round
+            generated_debit_notes = []
+            if all_rejected_items:
+                first_receipt_hex = created_receipts[0].id.hex[:4].upper() if created_receipts else "0000"
+                dn_number = f"DN-{po.po_number}-{first_receipt_hex}"
+
+                subtotal_all = sum(r['subtotal'] for r in all_rejected_items)
+                cartage_gst = round(subtotal_all * Decimal('0.18') * Decimal('0.03'), 2)
+                cgst = round(subtotal_all * Decimal('0.09'), 2)
+                sgst = round(subtotal_all * Decimal('0.09'), 2)
+
+                raw_total = subtotal_all + cartage_gst + cgst + sgst
+                final_amount = Decimal(str(round(raw_total)))
+                round_off = final_amount - raw_total
+                words_str = num2words(float(final_amount), lang='en_IN').title() + " Rupees Only"
+
+                total_rejected_pcs = sum(r['rejected_qty'] for r in all_rejected_items)
+                rej_units = {r['po_item'].unit or 'pcs' for r in all_rejected_items}
+                dn_unit = next(iter(rej_units)) if len(rej_units) == 1 else 'pcs'
+
+                dn = SupplierDebitNote.objects.create(
+                    vch_no=dn_number,
+                    vch_date=receipt_date,
+                    original_inv_no=invoice_no or po.po_number,
+                    original_inv_date=invoice_date,
+                    supplier=po.supplier,
+                    supplier_po=po,
+                    po_item=all_rejected_items[0]['po_item'],
+                    status='Issued',
+                    item_description=f"Combined Rejection ({len(all_rejected_items)} SKUs) — GRN #{grn_number} (Round #{round_number})",
+                    rejected_qty=total_rejected_pcs,
+                    unit=dn_unit,
+                    rate=Decimal('0'),
+                    subtotal_amount=subtotal_all,
+                    cartage_gst_rate=Decimal('18.0'),
+                    cartage_gst_amount=cartage_gst,
+                    cgst_rate=Decimal('9.0'),
+                    cgst_amount=cgst,
+                    sgst_rate=Decimal('9.0'),
+                    sgst_amount=sgst,
+                    round_off=round_off,
+                    total_amount=final_amount,
+                    amount_in_words=words_str,
+                    remarks=f"BEING AMOUNT DEBITED FOR REJECTED GOODS IN GRN #{grn_number} (ROUND #{round_number})",
+                    company_pan='ABXPS4077R'
+                )
+
+                # Create line items for each rejected SKU in the Debit Note
+                for r_item in all_rejected_items:
+                    SupplierDebitNoteItem.objects.create(
+                        debit_note=dn,
+                        po_item=r_item['po_item'],
+                        description=r_item['po_item'].description,
+                        hsn_sac='9403',
+                        rejected_qty=r_item['rejected_qty'],
+                        unit=r_item['po_item'].unit or 'pcs',
+                        rate=r_item['unit_rate'],
+                        amount=r_item['subtotal'],
+                        reason=r_item['remark']
                     )
 
-                unit_rate = po_item.rate or Decimal('0')
-                subtotal = round(rejected_qty * unit_rate, 2)
-                all_rejected_items.append({
-                    'po_item': po_item,
-                    'rejected_qty': rejected_qty,
-                    'unit_rate': unit_rate,
-                    'subtotal': subtotal,
-                    'remark': remark
-                })
+                generated_debit_notes.append(SupplierDebitNoteSerializer(dn).data)
 
-        # Generate ONE Combined Debit Note for all rejected SKUs in this shipment round
-        generated_debit_notes = []
-        if all_rejected_items:
-            first_receipt_hex = created_receipts[0].id.hex[:4].upper() if created_receipts else "0000"
-            dn_number = f"DN-{po.po_number}-{first_receipt_hex}"
-
-            subtotal_all = sum(r['subtotal'] for r in all_rejected_items)
-            cartage_gst = round(subtotal_all * Decimal('0.18') * Decimal('0.03'), 2)
-            cgst = round(subtotal_all * Decimal('0.09'), 2)
-            sgst = round(subtotal_all * Decimal('0.09'), 2)
-
-            raw_total = subtotal_all + cartage_gst + cgst + sgst
-            final_amount = Decimal(str(round(raw_total)))
-            round_off = final_amount - raw_total
-            words_str = num2words(float(final_amount), lang='en_IN').title() + " Rupees Only"
-
-            total_rejected_pcs = sum(r['rejected_qty'] for r in all_rejected_items)
-
-            dn = SupplierDebitNote.objects.create(
-                vch_no=dn_number,
-                vch_date=receipt_date,
-                original_inv_no=invoice_no or po.po_number,
-                original_inv_date=invoice_date,
-                supplier=po.supplier,
-                supplier_po=po,
-                po_item=all_rejected_items[0]['po_item'],
-                status='Issued',
-                item_description=f"Combined Rejection ({len(all_rejected_items)} SKUs) — GRN #{grn_number} (Round #{round_number})",
-                rejected_qty=total_rejected_pcs,
-                unit='pcs',
-                rate=Decimal('0'),
-                subtotal_amount=subtotal_all,
-                cartage_gst_rate=Decimal('18.0'),
-                cartage_gst_amount=cartage_gst,
-                cgst_rate=Decimal('9.0'),
-                cgst_amount=cgst,
-                sgst_rate=Decimal('9.0'),
-                sgst_amount=sgst,
-                round_off=round_off,
-                total_amount=final_amount,
-                amount_in_words=words_str,
-                remarks=f"BEING AMOUNT DEBITED FOR REJECTED GOODS IN GRN #{grn_number} (ROUND #{round_number})",
-                company_pan='ABXPS4077R'
+            # Update PO Status
+            totals = po.items.aggregate(
+                total_ordered=Sum('quantity'),
+                total_passed=Sum('passed_quantity')
             )
+            total_ordered = totals['total_ordered'] or Decimal('0')
+            total_passed = totals['total_passed'] or Decimal('0')
 
-            # Create line items for each rejected SKU in the Debit Note
-            for r_item in all_rejected_items:
-                SupplierDebitNoteItem.objects.create(
-                    debit_note=dn,
-                    po_item=r_item['po_item'],
-                    description=r_item['po_item'].description,
-                    hsn_sac='9403',
-                    rejected_qty=r_item['rejected_qty'],
-                    unit=r_item['po_item'].unit or 'pcs',
-                    rate=r_item['unit_rate'],
-                    amount=r_item['subtotal'],
-                    reason=r_item['remark']
-                )
-
-            generated_debit_notes.append(SupplierDebitNoteSerializer(dn).data)
-
-        # Update PO Status
-        totals = po.items.aggregate(
-            total_ordered=Sum('quantity'),
-            total_passed=Sum('passed_quantity')
-        )
-        total_ordered = totals['total_ordered'] or Decimal('0')
-        total_passed = totals['total_passed'] or Decimal('0')
-
-        if total_passed >= total_ordered and total_ordered > 0:
-            po.status = 'Received'
-        elif total_passed > 0:
-            po.status = 'Partial Received'
-        po.save(update_fields=['status'])
+            if total_passed >= total_ordered and total_ordered > 0:
+                po.status = 'Received'
+            elif total_passed > 0:
+                po.status = 'Partial Received'
+            po.save(update_fields=['status'])
 
         return Response({
             'detail': f'Recorded Delivery Round #{round_number} ({grn_number}) with {len(created_receipts)} item(s).',
@@ -3441,147 +3656,182 @@ class SupplierPOItemViewSet(viewsets.ModelViewSet):
         """Supervisor inspects gate entry items: passed pcs enter Raw Stock, rejected pcs log defect & generate GRN & Debit Notes."""
         po_item = self.get_object()
         po = po_item.supplier_po
-        passed_qty = Decimal(str(request.data.get('passed_qty', 0)))
-        rejected_qty = Decimal(str(request.data.get('rejected_qty', 0)))
-        challan_no = request.data.get('challan_no', '') or request.data.get('supplier_invoice_no', '')
-        
-        if passed_qty < 0 or rejected_qty < 0:
-            return Response({'detail': 'Quantities cannot be negative.'}, status=status.HTTP_400_BAD_REQUEST)
-        if passed_qty == 0 and rejected_qty == 0:
-            return Response({'detail': 'Please enter a valid passed or rejected quantity.'}, status=status.HTTP_400_BAD_REQUEST)
-            
-        po_item.passed_quantity = (po_item.passed_quantity or Decimal(0)) + passed_qty
-        po_item.save()
-        
-        # Determine Delivery Round & GRN Number
-        existing_grns = list(GateInwardReceipt.objects.filter(supplier_po=po).values_list('grn_number', flat=True).distinct())
-        existing_grns = [g for g in existing_grns if g]
-        round_number = len(existing_grns) + 1
-        grn_number = f"GRN-{po.po_number}-R{round_number}"
+        if po and po.status == 'Cancelled':
+            return Response(
+                {'detail': 'Cannot record Gate QC for a Cancelled Purchase Order.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
-        # Create Inward Receipt (GRN Record)
-        receipt = GateInwardReceipt.objects.create(
-            grn_number=grn_number,
-            round_number=round_number,
-            supplier_po=po,
-            po_item=po_item,
-            receipt_date=request.data.get('receipt_date') or timezone.now().date(),
-            challan_no=challan_no,
-            supplier_invoice_no=request.data.get('supplier_invoice_no', '') or challan_no,
-            supplier_invoice_date=request.data.get('supplier_invoice_date') or timezone.now().date(),
-            supplier_invoice_amount=Decimal(str(request.data.get('supplier_invoice_amount', 0))) if request.data.get('supplier_invoice_amount') else None,
-            vehicle_no=request.data.get('vehicle_no', ''),
-            driver_contact=request.data.get('driver_contact', ''),
-            received_qty=passed_qty + rejected_qty,
-            passed_qty=passed_qty,
-            rejected_qty=rejected_qty,
-            notes=request.data.get('remark', '') or request.data.get('notes', ''),
-            inspected_by=request.user if request.user.is_authenticated else None
+        passed_qty, rejected_qty, qty_errs = _validate_single_inward_item(
+            po_item,
+            request.data.get('passed_qty', 0),
+            request.data.get('rejected_qty', 0)
         )
-
-        # Automatically add passed_qty to Raw Stock
-        if passed_qty > 0:
-            words = po_item.description.split()
-            style = words[0] if words else "RAW-ITEM"
-            item_name = po_item.description[:100] if po_item.description else "Raw Furniture Item"
-            
-            raw_stock, _ = StockItem.objects.get_or_create(
-                stock_type='raw',
-                po_item=po_item,
-                defaults={
-                    'style_no': style,
-                    'item_name': item_name,
-                    'quantity': Decimal(0),
-                    'unit': po_item.unit or 'pcs',
-                    'buyer': po_item.buyer,
-                    'status': 'In Stock'
-                }
+        if qty_errs:
+            return Response(
+                {'detail': qty_errs['message'], 'errors': qty_errs},
+                status=status.HTTP_400_BAD_REQUEST
             )
-            raw_stock.quantity += passed_qty
-            raw_stock.status = 'In Stock'
-            raw_stock.save()
-            
-        # Log defect & Debit Note if any pieces rejected
-        generated_debit_notes = []
-        if rejected_qty > 0:
-            remark = request.data.get('remark', 'Gate inspection rejected pieces')
-            SupplierPOItemDefect.objects.create(
-                po_item=po_item,
-                reported_by=request.user,
-                quantity=rejected_qty,
-                remark=remark
+        if passed_qty == Decimal('0') and rejected_qty == Decimal('0'):
+            return Response(
+                {'detail': 'Please enter a valid passed or rejected quantity (> 0).'},
+                status=status.HTTP_400_BAD_REQUEST
             )
 
-            unit_rate = po_item.rate or Decimal('0')
-            total_rejection_val = rejected_qty * unit_rate
-            max_limit = Decimal('200000.00')
+        today = timezone.now().date()
+        receipt_date, rcpt_date_err = _parse_iso_date_or_default(
+            request.data.get('receipt_date'), today, 'Receipt date'
+        )
+        if rcpt_date_err:
+            return Response({'detail': rcpt_date_err}, status=status.HTTP_400_BAD_REQUEST)
+        inv_date, inv_date_err = _parse_iso_date_or_default(
+            request.data.get('supplier_invoice_date'), today, 'Supplier invoice date'
+        )
+        if inv_date_err:
+            return Response({'detail': inv_date_err}, status=status.HTTP_400_BAD_REQUEST)
+        inv_amount, inv_amt_err = _parse_optional_decimal(
+            request.data.get('supplier_invoice_amount'), 'Supplier invoice amount'
+        )
+        if inv_amt_err:
+            return Response({'detail': inv_amt_err}, status=status.HTTP_400_BAD_REQUEST)
 
-            if total_rejection_val <= max_limit:
-                batch_pcs = [rejected_qty]
-            else:
-                max_pcs_per_note = int(max_limit // unit_rate) if unit_rate > 0 else int(rejected_qty)
-                full_notes_count = int(rejected_qty // max_pcs_per_note)
-                rem_pcs = rejected_qty % max_pcs_per_note
-                batch_pcs = [Decimal(str(max_pcs_per_note))] * full_notes_count
-                if rem_pcs > 0:
-                    batch_pcs.append(rem_pcs)
+        challan_no = request.data.get('challan_no', '') or request.data.get('supplier_invoice_no', '')
 
-            for idx, batch_q in enumerate(batch_pcs, 1):
-                dn_suffix = f"-{idx}" if len(batch_pcs) > 1 else ""
-                dn_number = f"DN-{po.po_number}-{receipt.id.hex[:4].upper()}{dn_suffix}"
+        with transaction.atomic():
+            po_item.passed_quantity = (po_item.passed_quantity or Decimal(0)) + passed_qty
+            po_item.save()
+            
+            # Determine Delivery Round & GRN Number
+            existing_grns = list(GateInwardReceipt.objects.filter(supplier_po=po).values_list('grn_number', flat=True).distinct())
+            existing_grns = [g for g in existing_grns if g]
+            round_number = len(existing_grns) + 1
+            grn_number = f"GRN-{po.po_number}-R{round_number}"
 
-                subtotal = batch_q * unit_rate
-                cartage_gst = round(subtotal * Decimal('0.18') * Decimal('0.03'), 2)
-                cgst = round(subtotal * Decimal('0.09'), 2)
-                sgst = round(subtotal * Decimal('0.09'), 2)
+            # Create Inward Receipt (GRN Record)
+            receipt = GateInwardReceipt.objects.create(
+                grn_number=grn_number,
+                round_number=round_number,
+                supplier_po=po,
+                po_item=po_item,
+                receipt_date=receipt_date,
+                challan_no=challan_no,
+                supplier_invoice_no=request.data.get('supplier_invoice_no', '') or challan_no,
+                supplier_invoice_date=inv_date,
+                supplier_invoice_amount=inv_amount,
+                vehicle_no=request.data.get('vehicle_no', ''),
+                driver_contact=request.data.get('driver_contact', ''),
+                received_qty=passed_qty + rejected_qty,
+                passed_qty=passed_qty,
+                rejected_qty=rejected_qty,
+                notes=request.data.get('remark', '') or request.data.get('notes', ''),
+                inspected_by=request.user if request.user.is_authenticated else None
+            )
+
+            # Automatically add passed_qty to Raw Stock
+            if passed_qty > 0:
+                words = po_item.description.split()
+                style = words[0] if words else "RAW-ITEM"
+                item_name = po_item.description[:100] if po_item.description else "Raw Furniture Item"
                 
-                raw_total = subtotal + cartage_gst + cgst + sgst
-                final_amount = Decimal(str(round(raw_total)))
-                round_off = final_amount - raw_total
-                words_str = num2words(float(final_amount), lang='en_IN').title() + " Rupees Only"
-
-                dn = SupplierDebitNote.objects.create(
-                    vch_no=dn_number,
-                    vch_date=request.data.get('receipt_date') or timezone.now().date(),
-                    original_inv_no=receipt.supplier_invoice_no or challan_no or po.po_number,
-                    original_inv_date=request.data.get('supplier_invoice_date') or timezone.now().date(),
-                    supplier=po.supplier,
-                    supplier_po=po,
+                raw_stock, _ = StockItem.objects.get_or_create(
+                    stock_type='raw',
                     po_item=po_item,
-                    status='Issued',
-                    item_description=f"{po_item.description} (GRN #{grn_number} - Round #{round_number})",
-                    rejected_qty=batch_q,
-                    unit=po_item.unit or 'pcs',
-                    rate=unit_rate,
-                    subtotal_amount=subtotal,
-                    cartage_gst_rate=Decimal('18.0'),
-                    cartage_gst_amount=cartage_gst,
-                    cgst_rate=Decimal('9.0'),
-                    cgst_amount=cgst,
-                    sgst_rate=Decimal('9.0'),
-                    sgst_amount=sgst,
-                    round_off=round_off,
-                    total_amount=final_amount,
-                    amount_in_words=words_str,
-                    remarks=f"BEING AMOUNT DEBITED FOR REJECTED GOODS IN GRN #{grn_number} (ROUND #{round_number})",
-                    company_pan='ABXPS4077R'
+                    defaults={
+                        'style_no': style,
+                        'item_name': item_name,
+                        'quantity': Decimal(0),
+                        'unit': po_item.unit or 'pcs',
+                        'buyer': po_item.buyer,
+                        'status': 'In Stock'
+                    }
                 )
-                generated_debit_notes.append(SupplierDebitNoteSerializer(dn).data)
+                raw_stock.quantity += passed_qty
+                raw_stock.status = 'In Stock'
+                raw_stock.save()
+                
+            # Log defect & Debit Note if any pieces rejected
+            generated_debit_notes = []
+            if rejected_qty > 0:
+                remark = request.data.get('remark', 'Gate inspection rejected pieces')
+                SupplierPOItemDefect.objects.create(
+                    po_item=po_item,
+                    reported_by=request.user,
+                    quantity=rejected_qty,
+                    remark=remark
+                )
 
-        # Check if parent PO status should update
-        if po:
-            totals = po.items.aggregate(
-                total_ordered=Sum('quantity'),
-                total_passed=Sum('passed_quantity')
-            )
-            total_ordered = totals['total_ordered'] or Decimal('0')
-            total_passed = totals['total_passed'] or Decimal('0')
+                unit_rate = po_item.rate or Decimal('0')
+                total_rejection_val = rejected_qty * unit_rate
+                max_limit = Decimal('200000.00')
 
-            if total_passed >= total_ordered and total_ordered > 0:
-                po.status = 'Received'
-            elif total_passed > 0:
-                po.status = 'Partial Received'
-            po.save(update_fields=['status'])
+                if total_rejection_val <= max_limit:
+                    batch_pcs = [rejected_qty]
+                else:
+                    max_pcs_per_note = int(max_limit // unit_rate) if unit_rate > 0 else int(rejected_qty)
+                    if max_pcs_per_note < 1:
+                        max_pcs_per_note = 1
+                    full_notes_count = int(rejected_qty // max_pcs_per_note)
+                    rem_pcs = rejected_qty % max_pcs_per_note
+                    batch_pcs = [Decimal(str(max_pcs_per_note))] * full_notes_count
+                    if rem_pcs > 0:
+                        batch_pcs.append(rem_pcs)
+
+                for idx, batch_q in enumerate(batch_pcs, 1):
+                    dn_suffix = f"-{idx}" if len(batch_pcs) > 1 else ""
+                    dn_number = f"DN-{po.po_number}-{receipt.id.hex[:4].upper()}{dn_suffix}"
+
+                    subtotal = batch_q * unit_rate
+                    cartage_gst = round(subtotal * Decimal('0.18') * Decimal('0.03'), 2)
+                    cgst = round(subtotal * Decimal('0.09'), 2)
+                    sgst = round(subtotal * Decimal('0.09'), 2)
+                    
+                    raw_total = subtotal + cartage_gst + cgst + sgst
+                    final_amount = Decimal(str(round(raw_total)))
+                    round_off = final_amount - raw_total
+                    words_str = num2words(float(final_amount), lang='en_IN').title() + " Rupees Only"
+
+                    dn = SupplierDebitNote.objects.create(
+                        vch_no=dn_number,
+                        vch_date=receipt_date,
+                        original_inv_no=receipt.supplier_invoice_no or challan_no or po.po_number,
+                        original_inv_date=inv_date,
+                        supplier=po.supplier,
+                        supplier_po=po,
+                        po_item=po_item,
+                        status='Issued',
+                        item_description=f"{po_item.description} (GRN #{grn_number} - Round #{round_number})",
+                        rejected_qty=batch_q,
+                        unit=po_item.unit or 'pcs',
+                        rate=unit_rate,
+                        subtotal_amount=subtotal,
+                        cartage_gst_rate=Decimal('18.0'),
+                        cartage_gst_amount=cartage_gst,
+                        cgst_rate=Decimal('9.0'),
+                        cgst_amount=cgst,
+                        sgst_rate=Decimal('9.0'),
+                        sgst_amount=sgst,
+                        round_off=round_off,
+                        total_amount=final_amount,
+                        amount_in_words=words_str,
+                        remarks=f"BEING AMOUNT DEBITED FOR REJECTED GOODS IN GRN #{grn_number} (ROUND #{round_number})",
+                        company_pan='ABXPS4077R'
+                    )
+                    generated_debit_notes.append(SupplierDebitNoteSerializer(dn).data)
+
+            # Check if parent PO status should update
+            if po:
+                totals = po.items.aggregate(
+                    total_ordered=Sum('quantity'),
+                    total_passed=Sum('passed_quantity')
+                )
+                total_ordered = totals['total_ordered'] or Decimal('0')
+                total_passed = totals['total_passed'] or Decimal('0')
+
+                if total_passed >= total_ordered and total_ordered > 0:
+                    po.status = 'Received'
+                elif total_passed > 0:
+                    po.status = 'Partial Received'
+                po.save(update_fields=['status'])
             
         return Response({
             'detail': f'Gate QC recorded for Round #{round_number} (GRN #{grn_number}).',
@@ -4127,155 +4377,200 @@ class GateInwardReceiptViewSet(viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         data = request.data
         po_item_id = data.get('po_item')
-        passed_qty = Decimal(str(data.get('passed_qty', 0)))
-        rejected_qty = Decimal(str(data.get('rejected_qty', 0)))
         challan_no = data.get('challan_no', '')
 
-        po_item = SupplierPOItem.objects.select_related('supplier_po', 'supplier_po__supplier').filter(id=po_item_id).first()
+        po_item = None
+        if po_item_id:
+            try:
+                po_item = SupplierPOItem.objects.select_related('supplier_po', 'supplier_po__supplier').filter(id=po_item_id).first()
+            except (DjangoValidationError, ValueError, TypeError):
+                po_item = None
         if not po_item:
-            return Response({'error': 'Supplier PO Item not found'}, status=status.HTTP_400_BAD_REQUEST)
-
-        # Determine Delivery Round & GRN Number
-        po = po_item.supplier_po
-        existing_grns = list(GateInwardReceipt.objects.filter(supplier_po=po).values_list('grn_number', flat=True).distinct())
-        existing_grns = [g for g in existing_grns if g]
-
-        requested_grn = data.get('grn_number')
-        requested_round = data.get('round_number')
-
-        if requested_grn:
-            grn_number = requested_grn
-            round_number = int(requested_round or 1)
-        else:
-            round_number = len(existing_grns) + 1
-            grn_number = f"GRN-{po.po_number}-R{round_number}"
-
-        # Create Inward Receipt
-        receipt = GateInwardReceipt.objects.create(
-            grn_number=grn_number,
-            round_number=round_number,
-            supplier_po=po,
-            po_item=po_item,
-            receipt_date=data.get('receipt_date') or timezone.now().date(),
-            challan_no=challan_no,
-            supplier_invoice_no=data.get('supplier_invoice_no', '') or challan_no,
-            supplier_invoice_date=data.get('supplier_invoice_date') or data.get('receipt_date') or timezone.now().date(),
-            supplier_invoice_amount=Decimal(str(data.get('supplier_invoice_amount', 0))) if data.get('supplier_invoice_amount') else None,
-            vehicle_no=data.get('vehicle_no', ''),
-            driver_contact=data.get('driver_contact', ''),
-            received_qty=passed_qty + rejected_qty,
-            passed_qty=passed_qty,
-            rejected_qty=rejected_qty,
-            notes=data.get('notes', ''),
-            inspected_by=request.user if request.user.is_authenticated else None
-        )
-
-        # Update PO Item passed quantity
-        po_item.passed_quantity = (po_item.passed_quantity or Decimal('0')) + passed_qty
-        po_item.save()
-
-        # Update Overall Supplier PO Status
-        totals = po.items.aggregate(
-            total_ordered=Sum('quantity'),
-            total_passed=Sum('passed_quantity')
-        )
-        total_ordered = totals['total_ordered'] or Decimal('0')
-        total_passed = totals['total_passed'] or Decimal('0')
-
-        if total_passed >= total_ordered and total_ordered > 0:
-            po.status = 'Received'
-        elif total_passed > 0:
-            po.status = 'Partial Received'
-        po.save(update_fields=['status'])
-
-        # Add passed quantity to Raw Stock (Consolidated by PO Item)
-        if passed_qty > 0:
-            words = po_item.description.split() if po_item.description else []
-            style = words[0] if words else (po_item.buyer.code if po_item.buyer else 'RAW-PO')
-            raw_stock, _ = StockItem.objects.get_or_create(
-                stock_type='raw',
-                po_item=po_item,
-                defaults={
-                    'buyer': po_item.buyer,
-                    'style_no': style,
-                    'item_name': po_item.description[:250] if po_item.description else 'Raw Furniture Item',
-                    'quantity': Decimal('0'),
-                    'unit': po_item.unit or 'pcs',
-                    'unit_price': po_item.rate,
-                    'location': 'Main Gate Raw Store',
-                    'status': 'In Stock',
-                    'remarks': f"PO #{po.po_number} Consolidated Inward Raw Stock"
-                }
+            return Response(
+                {'detail': 'Supplier PO Item not found.', 'error': 'Supplier PO Item not found'},
+                status=status.HTTP_400_BAD_REQUEST
             )
-            raw_stock.quantity += passed_qty
-            raw_stock.status = 'In Stock'
-            raw_stock.save()
 
-        # Handle Rejections & Automated Debit Notes (E-Way Bill Limit <= Rs 2,00,000)
-        generated_debit_notes = []
-        if rejected_qty > 0:
-            unit_rate = po_item.rate or Decimal('0')
-            total_rejection_val = rejected_qty * unit_rate
-            max_limit = Decimal('200000.00')
+        po = po_item.supplier_po
+        if po and po.status == 'Cancelled':
+            msg = 'Cannot record gate receipt for a Cancelled Purchase Order.'
+            return Response({'detail': msg, 'error': msg}, status=status.HTTP_400_BAD_REQUEST)
 
-            # Determine split batches under Rs 2 Lakhs
-            if total_rejection_val <= max_limit:
-                batch_pcs = [rejected_qty]
+        passed_qty, rejected_qty, qty_errs = _validate_single_inward_item(
+            po_item,
+            data.get('passed_qty', 0),
+            data.get('rejected_qty', 0)
+        )
+        if qty_errs:
+            return Response(
+                {'detail': qty_errs['message'], 'error': qty_errs['message'], 'errors': qty_errs},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        if passed_qty == Decimal('0') and rejected_qty == Decimal('0'):
+            msg = 'Please enter a valid passed or rejected quantity (> 0).'
+            return Response({'detail': msg, 'error': msg}, status=status.HTTP_400_BAD_REQUEST)
+
+        today = timezone.now().date()
+        receipt_date, rcpt_date_err = _parse_iso_date_or_default(
+            data.get('receipt_date'), today, 'Receipt date'
+        )
+        if rcpt_date_err:
+            return Response({'detail': rcpt_date_err, 'error': rcpt_date_err}, status=status.HTTP_400_BAD_REQUEST)
+        inv_date, inv_date_err = _parse_iso_date_or_default(
+            data.get('supplier_invoice_date') or data.get('receipt_date'), today, 'Supplier invoice date'
+        )
+        if inv_date_err:
+            return Response({'detail': inv_date_err, 'error': inv_date_err}, status=status.HTTP_400_BAD_REQUEST)
+        inv_amount, inv_amt_err = _parse_optional_decimal(
+            data.get('supplier_invoice_amount'), 'Supplier invoice amount'
+        )
+        if inv_amt_err:
+            return Response({'detail': inv_amt_err, 'error': inv_amt_err}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            # Determine Delivery Round & GRN Number
+            existing_grns = list(GateInwardReceipt.objects.filter(supplier_po=po).values_list('grn_number', flat=True).distinct())
+            existing_grns = [g for g in existing_grns if g]
+
+            requested_grn = data.get('grn_number')
+            requested_round = data.get('round_number')
+
+            if requested_grn:
+                grn_number = requested_grn
+                try:
+                    round_number = int(requested_round or 1)
+                except (ValueError, TypeError):
+                    round_number = 1
             else:
-                max_pcs_per_note = int(max_limit // unit_rate) if unit_rate > 0 else int(rejected_qty)
-                if max_pcs_per_note < 1:
-                    max_pcs_per_note = 1
-                
-                batch_pcs = []
-                rem = int(rejected_qty)
-                while rem > 0:
-                    take = min(rem, max_pcs_per_note)
-                    batch_pcs.append(Decimal(str(take)))
-                    rem -= take
+                round_number = len(existing_grns) + 1
+                grn_number = f"GRN-{po.po_number}-R{round_number}"
 
-            # Create Debit Notes
-            for idx, batch_q in enumerate(batch_pcs):
-                suffix = string.ascii_uppercase[idx] if len(batch_pcs) > 1 else ""
-                vch_num = f"DN/{timezone.now().strftime('%y-%m')}/{random.randint(100,999)}{suffix}"
+            # Create Inward Receipt
+            receipt = GateInwardReceipt.objects.create(
+                grn_number=grn_number,
+                round_number=round_number,
+                supplier_po=po,
+                po_item=po_item,
+                receipt_date=receipt_date,
+                challan_no=challan_no,
+                supplier_invoice_no=data.get('supplier_invoice_no', '') or challan_no,
+                supplier_invoice_date=inv_date,
+                supplier_invoice_amount=inv_amount,
+                vehicle_no=data.get('vehicle_no', ''),
+                driver_contact=data.get('driver_contact', ''),
+                received_qty=passed_qty + rejected_qty,
+                passed_qty=passed_qty,
+                rejected_qty=rejected_qty,
+                notes=data.get('notes', ''),
+                inspected_by=request.user if request.user.is_authenticated else None
+            )
 
-                subtotal = batch_q * unit_rate
-                cartage_gst = round(subtotal * Decimal('0.18'), 2)
-                cgst = round(subtotal * Decimal('0.09'), 2)
-                sgst = round(subtotal * Decimal('0.09'), 2)
-                tot = subtotal + cartage_gst + cgst + sgst
-                round_off = round(tot - int(tot), 2)
-                final_amount = round(tot, 2)
+            # Update PO Item passed quantity
+            po_item.passed_quantity = (po_item.passed_quantity or Decimal('0')) + passed_qty
+            po_item.save()
 
-                words_str = f"INR {num2words(float(final_amount)).title()} Only" if 'num2words' in globals() else f"INR {final_amount} Only"
+            # Update Overall Supplier PO Status
+            totals = po.items.aggregate(
+                total_ordered=Sum('quantity'),
+                total_passed=Sum('passed_quantity')
+            )
+            total_ordered = totals['total_ordered'] or Decimal('0')
+            total_passed = totals['total_passed'] or Decimal('0')
 
-                dn = SupplierDebitNote.objects.create(
-                    vch_type='Debit Note',
-                    vch_no=vch_num,
-                    vch_date=timezone.now().date(),
-                    original_inv_no=challan_no or po.po_number,
-                    original_inv_date=po.po_date,
-                    supplier=po.supplier,
-                    supplier_po=po,
+            if total_passed >= total_ordered and total_ordered > 0:
+                po.status = 'Received'
+            elif total_passed > 0:
+                po.status = 'Partial Received'
+            po.save(update_fields=['status'])
+
+            # Add passed quantity to Raw Stock (Consolidated by PO Item)
+            if passed_qty > 0:
+                words = po_item.description.split() if po_item.description else []
+                style = words[0] if words else (po_item.buyer.code if po_item.buyer else 'RAW-PO')
+                raw_stock, _ = StockItem.objects.get_or_create(
+                    stock_type='raw',
                     po_item=po_item,
-                    hsn_sac='70099200',
-                    item_description=f"{po_item.description[:200]} — Rejected Returns",
-                    rejected_qty=batch_q,
-                    unit=po_item.unit or 'No.',
-                    rate=unit_rate,
-                    subtotal_amount=subtotal,
-                    cartage_gst_rate=Decimal('18.0'),
-                    cartage_gst_amount=cartage_gst,
-                    cgst_rate=Decimal('9.0'),
-                    cgst_amount=cgst,
-                    sgst_rate=Decimal('9.0'),
-                    sgst_amount=sgst,
-                    round_off=round_off,
-                    total_amount=final_amount,
-                    amount_in_words=words_str,
-                    remarks=f"BEING AMOUNT DEBITED GOODS RETURN FURNITURE ITEM AS PER BILL NO. {challan_no or po.po_number}",
-                    company_pan='ABXPS4077R'
+                    defaults={
+                        'buyer': po_item.buyer,
+                        'style_no': style,
+                        'item_name': po_item.description[:250] if po_item.description else 'Raw Furniture Item',
+                        'quantity': Decimal('0'),
+                        'unit': po_item.unit or 'pcs',
+                        'unit_price': po_item.rate,
+                        'location': 'Main Gate Raw Store',
+                        'status': 'In Stock',
+                        'remarks': f"PO #{po.po_number} Consolidated Inward Raw Stock"
+                    }
                 )
-                generated_debit_notes.append(SupplierDebitNoteSerializer(dn).data)
+                raw_stock.quantity += passed_qty
+                raw_stock.status = 'In Stock'
+                raw_stock.save()
+
+            # Handle Rejections & Automated Debit Notes (E-Way Bill Limit <= Rs 2,00,000)
+            generated_debit_notes = []
+            if rejected_qty > 0:
+                unit_rate = po_item.rate or Decimal('0')
+                total_rejection_val = rejected_qty * unit_rate
+                max_limit = Decimal('200000.00')
+
+                # Determine split batches under Rs 2 Lakhs
+                if total_rejection_val <= max_limit:
+                    batch_pcs = [rejected_qty]
+                else:
+                    max_pcs_per_note = int(max_limit // unit_rate) if unit_rate > 0 else int(rejected_qty)
+                    if max_pcs_per_note < 1:
+                        max_pcs_per_note = 1
+                    
+                    batch_pcs = []
+                    rem = rejected_qty
+                    while rem > Decimal('0'):
+                        take = min(rem, Decimal(str(max_pcs_per_note)))
+                        batch_pcs.append(take)
+                        rem -= take
+
+                # Create Debit Notes
+                for idx, batch_q in enumerate(batch_pcs):
+                    suffix = string.ascii_uppercase[idx] if len(batch_pcs) > 1 else ""
+                    vch_num = f"DN/{timezone.now().strftime('%y-%m')}/{random.randint(100,999)}{suffix}"
+
+                    subtotal = batch_q * unit_rate
+                    cartage_gst = round(subtotal * Decimal('0.18'), 2)
+                    cgst = round(subtotal * Decimal('0.09'), 2)
+                    sgst = round(subtotal * Decimal('0.09'), 2)
+                    tot = subtotal + cartage_gst + cgst + sgst
+                    round_off = round(tot - int(tot), 2)
+                    final_amount = round(tot, 2)
+
+                    words_str = f"INR {num2words(float(final_amount)).title()} Only" if 'num2words' in globals() else f"INR {final_amount} Only"
+
+                    dn = SupplierDebitNote.objects.create(
+                        vch_type='Debit Note',
+                        vch_no=vch_num,
+                        vch_date=timezone.now().date(),
+                        original_inv_no=challan_no or po.po_number,
+                        original_inv_date=po.po_date,
+                        supplier=po.supplier,
+                        supplier_po=po,
+                        po_item=po_item,
+                        hsn_sac='70099200',
+                        item_description=f"{po_item.description[:200]} — Rejected Returns",
+                        rejected_qty=batch_q,
+                        unit=po_item.unit or 'No.',
+                        rate=unit_rate,
+                        subtotal_amount=subtotal,
+                        cartage_gst_rate=Decimal('18.0'),
+                        cartage_gst_amount=cartage_gst,
+                        cgst_rate=Decimal('9.0'),
+                        cgst_amount=cgst,
+                        sgst_rate=Decimal('9.0'),
+                        sgst_amount=sgst,
+                        round_off=round_off,
+                        total_amount=final_amount,
+                        amount_in_words=words_str,
+                        remarks=f"BEING AMOUNT DEBITED GOODS RETURN FURNITURE ITEM AS PER BILL NO. {challan_no or po.po_number}",
+                        company_pan='ABXPS4077R'
+                    )
+                    generated_debit_notes.append(SupplierDebitNoteSerializer(dn).data)
 
         return Response({
             'receipt': GateInwardReceiptSerializer(receipt).data,

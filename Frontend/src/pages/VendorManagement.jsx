@@ -1018,9 +1018,9 @@ export default function VendorManagement() {
                               {po.items.map((it, idx) => (
                                 <tr key={it.id || idx}>
                                   <td style={{ fontWeight: 600 }}>{it.description}</td>
-                                  <td style={{ textAlign: 'right', fontWeight: 700 }}>{it.quantity} {it.unit}</td>
+                                  <td style={{ textAlign: 'right', fontWeight: 700 }}>{fmtQty(it.quantity, it.unit || 'pcs')} {it.unit}</td>
                                   <td style={{ textAlign: 'right', fontWeight: 800, color: it.passed_quantity >= it.quantity ? '#16a34a' : '#d97706' }}>
-                                    {it.passed_quantity || 0} {it.unit}
+                                    {fmtQty(it.passed_quantity || 0, it.unit || 'pcs')} {it.unit}
                                   </td>
                                   <td style={{ textAlign: 'right' }}>₹{it.rate}</td>
                                   <td style={{ textAlign: 'right', fontWeight: 700 }}>₹{it.amount}</td>
@@ -1061,9 +1061,9 @@ export default function VendorManagement() {
                                   <td style={{ whiteSpace: 'nowrap' }}>{formatDisplayDate(rcpt.receipt_date)}</td>
                                   <td style={{ fontWeight: 600 }}>{rcpt.supplier_invoice_no || rcpt.challan_no || '—'}</td>
                                   <td>{rcpt.vehicle_no || '—'}</td>
-                                  <td style={{ textAlign: 'right', fontWeight: 800, color: '#16a34a' }}>{rcpt.passed_qty} {rcpt.po_item_unit || 'pcs'}</td>
+                                  <td style={{ textAlign: 'right', fontWeight: 800, color: '#16a34a' }}>{fmtQty(rcpt.passed_qty, rcpt.po_item_unit || 'pcs')} {rcpt.po_item_unit || 'pcs'}</td>
                                   <td style={{ textAlign: 'right', fontWeight: 800, color: rcpt.rejected_qty > 0 ? '#dc2626' : '#64748b' }}>
-                                    {rcpt.rejected_qty} {rcpt.po_item_unit || 'pcs'}
+                                    {fmtQty(rcpt.rejected_qty, rcpt.po_item_unit || 'pcs')} {rcpt.po_item_unit || 'pcs'}
                                   </td>
                                   <td style={{ textAlign: 'center' }}>
                                     <button
