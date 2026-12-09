@@ -175,11 +175,12 @@ class SampleAdmin(BaseModelAdmin):
     search_fields = ['sample_id', 'style_no', 'product_name', 'vendor_name', 'material', 'finish_color']
     readonly_fields = ['main_image_preview']
     fields = [
-        'sample_id', 'style_no', 'product_name', 'buyer', 'material', 'finish', 'finish_color',
+        'sample_id', 'style_no', 'product_name', 'buyer', 'description', 'material', 'finish', 'finish_color',
+        'wood_finish', 'metal_finish', 'marble_finish', 'fabric_type', 'plastic_type',
         'cbm', 'usd', 'vendor_name', 'main_image_preview', 'image',
         'size_length', 'size_breadth', 'size_height',
         'size_length_inch', 'size_breadth_inch', 'size_height_inch',
-        'remark'
+        'remark', 'created_at'
     ]
     inlines = [SampleImageInline]
 

@@ -1099,7 +1099,7 @@ function Stock() {
                   }}>
                     Inventory Stock Registry
                   </h2>
-                  <span style={{
+                  {/* <span style={{
                     backgroundColor: '#f5ede3',
                     color: '#5c3a21',
                     fontSize: '0.68rem',
@@ -1110,7 +1110,7 @@ function Stock() {
                     textTransform: 'uppercase'
                   }}>
                     Live Inventory
-                  </span>
+                  </span> */}
                 </div>
               </div>
             </div>
