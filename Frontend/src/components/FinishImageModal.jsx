@@ -194,8 +194,8 @@ export default function FinishImageModal({
       setDownloading(true);
       // Route through local proxy if pointing to backend host to guarantee same-origin blob download
       const proxyUrl = imgSrc
-        .replace(/^http:\/\/127\.0\.0\.1:8000/, '')
-        .replace(/^http:\/\/localhost:8000/, '');
+        .replace(/^http:\/\/127\.0\.0\.1:800[01]/, '')
+        .replace(/^http:\/\/localhost:800[01]/, '');
 
       const response = await fetch(proxyUrl);
       if (!response.ok) throw new Error(`HTTP error ${response.status}`);

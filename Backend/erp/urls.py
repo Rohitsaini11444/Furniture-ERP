@@ -24,6 +24,7 @@ from .views import (
     StoreItemCategoryViewSet, StoreItemViewSet, ContractorPersonViewSet, StorePurchaseOrderViewSet, StoreMaterialInViewSet, StoreDailyIssueViewSet, StoreMaterialReturnViewSet,
     StoreRequisitionViewSet, StoreStockAdjustmentViewSet,
     StoreStockSummaryView, MonthlyContractorBillingView,
+    StoreBillingOverviewView, ContractorMonthlyMatrixView,
     StoreExcelImportView, StoreExportTemplateView,
     StoreExportSelectedView, StoreBulkDeleteView,
     DatabaseRelationshipsPDFView, AuditLogViewSet, HealthCheckView,
@@ -103,6 +104,8 @@ urlpatterns = [
     # Store Custom Analytics & Excel Import / Multi-Select Endpoints
     path('store/stock-summary/', StoreStockSummaryView.as_view(), name='store-stock-summary'),
     path('store/monthly-contractor-bill/', MonthlyContractorBillingView.as_view(), name='store-contractor-bill'),
+    path('store/billing-overview/', StoreBillingOverviewView.as_view(), name='store-billing-overview'),
+    path('store/contractor-bill-matrix/', ContractorMonthlyMatrixView.as_view(), name='store-contractor-bill-matrix'),
     path('store/import-excel/', StoreExcelImportView.as_view(), name='store-import-excel'),
     path('store/export-template/', StoreExportTemplateView.as_view(), name='store-export-template'),
     path('store/export-selected/', StoreExportSelectedView.as_view(), name='store-export-selected'),
