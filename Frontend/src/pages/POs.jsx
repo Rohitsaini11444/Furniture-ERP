@@ -262,22 +262,6 @@ function POForm({ poId, onBack, onSaved }) {
     }
   }, [location.state, isNew]);
 
-  // Auto-fill next sequential PO number for new POs (e.g. PO-1, PO-2, ...)
-  useEffect(() => {
-    if (isNew && !location.state?.draftData?.header?.po_number) {
-      api.get('/supplier-pos/next-po-number/').then(res => {
-        if (res.data?.next_po_number) {
-          setHeader(h => {
-            if (!h.po_number) {
-              return { ...h, po_number: res.data.next_po_number };
-            }
-            return h;
-          });
-        }
-      }).catch(err => console.error('Error fetching next PO number:', err));
-    }
-  }, [isNew, location.state]);
-
   // Load existing PO for edit
   useEffect(() => {
     if (!isNew && poId) {
@@ -530,6 +514,12 @@ function POForm({ poId, onBack, onSaved }) {
     e.preventDefault();
     setFormError('');
 
+    const trimmedPoNumber = String(header.po_number || '').trim();
+    if (!trimmedPoNumber) {
+      setFormError('PO Number is required.');
+      return;
+    }
+
     // Pre-validate rate and quantity digits on client side before API call
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
@@ -562,6 +552,7 @@ function POForm({ poId, onBack, onSaved }) {
     setSaving(true);
     const payload = {
       ...header,
+      po_number: trimmedPoNumber,
       supervisor: header.supervisor || null,
       items: items.map(it => ({
         ...(it.id ? { id: it.id } : {}),
@@ -937,20 +928,13 @@ function POForm({ poId, onBack, onSaved }) {
                 </div>
               </div>
 
-              {/* Row 3: Terms, Reference, Remarks (3 columns) */}
+              {/* Row 3: Terms & Remarks (2 columns) */}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.25rem' }}>
                 <div className="form-group" style={{ margin: 0 }}>
                   <label className="form-label" style={{ fontWeight: 700, fontSize: '0.85rem', marginBottom: '6px' }}>Terms of Delivery</label>
                   <input type="text" className="form-input" placeholder="e.g. Ex-Factory / FOB"
                     disabled={isStoreManager}
                     value={header.terms_of_delivery} onChange={e => updateHeader('terms_of_delivery', e.target.value)} />
-                </div>
-
-                <div className="form-group" style={{ margin: 0 }}>
-                  <label className="form-label" style={{ fontWeight: 700, fontSize: '0.85rem', marginBottom: '6px' }}>NKU / External Reference #</label>
-                  <input type="text" className="form-input" placeholder="e.g. NKU # P0010167N1"
-                    disabled={isStoreManager}
-                    value={header.nku_refs} onChange={e => updateHeader('nku_refs', e.target.value)} />
                 </div>
 
                 <div className="form-group" style={{ margin: 0 }}>
@@ -1606,6 +1590,7 @@ function POs() {
   if (id) {
     return (
       <POForm
+        key={id}
         poId={id === 'new' ? null : id}
         onBack={() => {
           if (fromBuyer) {

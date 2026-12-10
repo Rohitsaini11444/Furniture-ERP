@@ -161,6 +161,22 @@ const extractSampleFinishPills = (s, finishesOptions = []) => {
       fullLabel: s.finish_detail.name,
       code: s.finish_detail.finish_code
     });
+  } else if (s.finish_detail?.name && finishesOptions.length > 0) {
+    const finCat = (s.finish_detail.category || 'wood').toLowerCase();
+    const catPills = pills.filter(p => p.cat === finCat);
+    if (catPills.length === 1) {
+      const targetPill = catPills[0];
+      const matchesCatalog = finishesOptions.some(
+        f => f.name && f.name.toLowerCase() === targetPill.fullLabel.toLowerCase()
+      );
+      const alreadyHasLiveName = pills.some(
+        p => p.fullLabel.toLowerCase() === s.finish_detail.name.toLowerCase()
+      );
+      if (!matchesCatalog && !alreadyHasLiveName) {
+        targetPill.fullLabel = s.finish_detail.name;
+        targetPill.code = s.finish_detail.finish_code;
+      }
+    }
   }
 
   if (pills.length === 0 && s.finish) {
@@ -366,6 +382,7 @@ function Samples() {
   const [finishesList, setFinishesList] = useState([
     { id: 'init-1', category: 'wood', value: '' }
   ]);
+  const [loadedFinishDetail, setLoadedFinishDetail] = useState(null);
 
   const parseSlashList = (str) => {
     if (!str || typeof str !== 'string') return [''];
@@ -831,6 +848,7 @@ function Samples() {
             items.push({ id: 'init-1', category: 'wood', value: '' });
           }
           setFinishesList(items);
+          setLoadedFinishDetail(sample.finish_detail || null);
 
           const existingImgs = (sample.images || []).map(img => ({
             id: img.id,
@@ -869,11 +887,57 @@ function Samples() {
         setFormData(emptyForm);
         setMaterialsList(['']);
         setFinishesList([{ id: 'init-1', category: 'wood', value: '' }]);
+        setLoadedFinishDetail(null);
         setImages([]);
         setEditingId(null);
       }
     }
   }, [id, location.state]);
+
+  const buildFinishCategoryFields = (list) => {
+    const valOf = (item) => (typeof item === 'string' ? item : item?.value || '').trim();
+    const byCat = (cat) => list.filter(i => (i.category || 'wood') === cat).map(valOf).filter(Boolean).join(' / ');
+    return {
+      finish_color: list.map(valOf).filter(Boolean).join(' / '),
+      wood_finish: byCat('wood'),
+      metal_finish: byCat('metal'),
+      marble_finish: byCat('marble'),
+      fabric_type: byCat('fabric'),
+      plastic_type: byCat('plastic'),
+    };
+  };
+
+  // Auto-resolve stale pre-rename finish text when sample.finish_detail points to an active Finish record
+  useEffect(() => {
+    if (!loadedFinishDetail?.id || finishesOptions.length === 0) return;
+    const catalogFin = finishesOptions.find(f => String(f.id) === String(loadedFinishDetail.id)) || loadedFinishDetail;
+    const targetName = (catalogFin.name || '').trim();
+    const targetCat = (catalogFin.category || 'wood').toLowerCase();
+    if (!targetName) return;
+
+    setFinishesList(prev => {
+      if (prev.some(item => (item.value || '').trim().toLowerCase() === targetName.toLowerCase())) {
+        return prev;
+      }
+      const catItems = prev.filter(item => (item.category || 'wood') === targetCat && (item.value || '').trim());
+      if (catItems.length !== 1) return prev;
+      const staleVal = catItems[0].value.trim();
+      const existsInCatalog = finishesOptions.some(
+        f => (f.name && f.name.toLowerCase() === staleVal.toLowerCase()) || String(f.id) === staleVal
+      );
+      if (existsInCatalog) return prev;
+
+      const updated = prev.map(item =>
+        item.id === catItems[0].id ? { ...item, value: targetName } : item
+      );
+      setFormData(fPrev => ({
+        ...fPrev,
+        finish: catalogFin.id,
+        ...buildFinishCategoryFields(updated),
+      }));
+      return updated;
+    });
+  }, [loadedFinishDetail, finishesOptions]);
 
   // ── Form helpers ───────────────────────────────────────────────────────────
 
@@ -925,23 +989,15 @@ function Samples() {
 
       const validItems = next.filter(item => item.value && item.value.trim());
       const primaryItem = validItems[0];
-      const matched = primaryItem ? finishesOptions.find(f => f.name === primaryItem.value || f.id === primaryItem.value) : null;
-
-      const woodVals = next.filter(i => (i.category || 'wood') === 'wood' && i.value).map(i => i.value.trim());
-      const metalVals = next.filter(i => i.category === 'metal' && i.value).map(i => i.value.trim());
-      const marbleVals = next.filter(i => i.category === 'marble' && i.value).map(i => i.value.trim());
-      const fabricVals = next.filter(i => i.category === 'fabric' && i.value).map(i => i.value.trim());
-      const plasticVals = next.filter(i => i.category === 'plastic' && i.value).map(i => i.value.trim());
+      const primaryVal = primaryItem ? primaryItem.value.trim() : '';
+      const matched = primaryVal
+        ? finishesOptions.find(f => f.name === primaryVal || f.id === primaryVal || (f.name && f.name.toLowerCase() === primaryVal.toLowerCase()))
+        : null;
 
       setFormData(fPrev => ({
         ...fPrev,
-        finish: matched ? matched.id : (idx === 0 ? '' : fPrev.finish),
-        finish_color: next.map(i => (typeof i === 'string' ? i : i.value).trim()).filter(Boolean).join(' / '),
-        wood_finish: woodVals.join(' / '),
-        metal_finish: metalVals.join(' / '),
-        marble_finish: marbleVals.join(' / '),
-        fabric_type: fabricVals.join(' / '),
-        plastic_type: plasticVals.join(' / '),
+        finish: matched ? matched.id : (finishesOptions.length > 0 ? '' : (idx === 0 ? '' : fPrev.finish)),
+        ...buildFinishCategoryFields(next),
       }));
 
       return next;
@@ -978,21 +1034,10 @@ function Samples() {
       const primaryItem = validItems[0];
       const matched = primaryItem ? finishesOptions.find(f => f.name === primaryItem.value || f.id === primaryItem.value) : null;
 
-      const woodVals = updated.filter(i => (i.category || 'wood') === 'wood' && i.value).map(i => i.value.trim());
-      const metalVals = updated.filter(i => i.category === 'metal' && i.value).map(i => i.value.trim());
-      const marbleVals = updated.filter(i => i.category === 'marble' && i.value).map(i => i.value.trim());
-      const fabricVals = updated.filter(i => i.category === 'fabric' && i.value).map(i => i.value.trim());
-      const plasticVals = updated.filter(i => i.category === 'plastic' && i.value).map(i => i.value.trim());
-
       setFormData(fPrev => ({
         ...fPrev,
         finish: matched ? matched.id : '',
-        finish_color: updated.map(i => (typeof i === 'string' ? i : i.value).trim()).filter(Boolean).join(' / '),
-        wood_finish: woodVals.join(' / '),
-        metal_finish: metalVals.join(' / '),
-        marble_finish: marbleVals.join(' / '),
-        fabric_type: fabricVals.join(' / '),
-        plastic_type: plasticVals.join(' / '),
+        ...buildFinishCategoryFields(updated),
       }));
 
       return updated;
@@ -1215,30 +1260,20 @@ function Samples() {
     setSubmitting(true);
     try {
       const materialJoined = materialsList.map(m => m.trim()).filter(Boolean).join('/');
-      const finishJoined = finishesList.map(f => (typeof f === 'string' ? f : f?.value || '').trim()).filter(Boolean).join(' / ');
 
       // Primary finish foreign key linking to Finish model
       const primaryFinishName = finishesList.map(f => (typeof f === 'string' ? f : f?.value || '').trim()).filter(Boolean)[0] || '';
-      const matchedFinish = finishesOptions.find(f => f.name === primaryFinishName || f.id === primaryFinishName);
-      const finishId = matchedFinish ? matchedFinish.id : (formData.finish || '');
-
-      const woodJoined = finishesList.filter(f => (f.category || 'wood') === 'wood').map(f => (typeof f === 'string' ? f : f.value).trim()).filter(Boolean).join(' / ');
-      const metalJoined = finishesList.filter(f => f.category === 'metal').map(f => (typeof f === 'string' ? f : f.value).trim()).filter(Boolean).join(' / ');
-      const marbleJoined = finishesList.filter(f => f.category === 'marble').map(f => (typeof f === 'string' ? f : f.value).trim()).filter(Boolean).join(' / ');
-      const fabricJoined = finishesList.filter(f => f.category === 'fabric').map(f => (typeof f === 'string' ? f : f.value).trim()).filter(Boolean).join(' / ');
-      const plasticJoined = finishesList.filter(f => f.category === 'plastic').map(f => (typeof f === 'string' ? f : f.value).trim()).filter(Boolean).join(' / ');
+      const matchedFinish = primaryFinishName
+        ? finishesOptions.find(f => f.name === primaryFinishName || f.id === primaryFinishName || (f.name && f.name.toLowerCase() === primaryFinishName.toLowerCase()))
+        : null;
+      const finishId = matchedFinish ? matchedFinish.id : (finishesOptions.length > 0 ? '' : (formData.finish || ''));
 
       const updatedFormData = {
         ...formData,
         sample_id: formData.style_no || formData.sample_id || `SMP-${Date.now()}`,
         material: materialJoined,
         finish: finishId,
-        finish_color: finishJoined,
-        wood_finish: woodJoined,
-        metal_finish: metalJoined,
-        marble_finish: marbleJoined,
-        fabric_type: fabricJoined,
-        plastic_type: plasticJoined,
+        ...buildFinishCategoryFields(finishesList),
       };
 
       const submitData = new FormData();

@@ -1,10 +1,11 @@
+import re
 import uuid
 from datetime import datetime, date
 from decimal import Decimal
 
 from django.contrib.auth.models import AbstractUser
-from django.db import models
-from django.db.models import Sum
+from django.db import models, transaction
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 
@@ -120,6 +121,32 @@ class FinishCategory(models.TextChoices):
     PLASTIC = 'plastic', 'Plastic Type'
 
 
+FINISH_CATEGORY_FIELDS = {
+    'wood': 'wood_finish',
+    'metal': 'metal_finish',
+    'marble': 'marble_finish',
+    'fabric': 'fabric_type',
+    'plastic': 'plastic_type',
+}
+
+
+def _split_finish_tokens(val):
+    if not val or not str(val).strip():
+        return []
+    return [t.strip() for t in re.split(r'\s*/\s*', str(val)) if t and t.strip()]
+
+
+def _dedupe_finish_tokens(tokens):
+    seen = set()
+    result = []
+    for t in tokens:
+        key = t.lower()
+        if key not in seen:
+            seen.add(key)
+            result.append(t)
+    return result
+
+
 class Finish(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     category = models.CharField(
@@ -155,6 +182,139 @@ class Finish(models.Model):
     def __str__(self):
         code_str = f" ({self.finish_code})" if self.finish_code else ""
         return f"[{self.get_category_display()}] {self.name}{code_str}"
+
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get('update_fields')
+        should_check_sync = (
+            not self._state.adding
+            and self.pk is not None
+            and (update_fields is None or 'name' in update_fields or 'category' in update_fields)
+        )
+        old_row = None
+        if should_check_sync:
+            old_row = Finish.objects.filter(pk=self.pk).values('name', 'category').first()
+
+        super().save(*args, **kwargs)
+
+        if old_row:
+            old_name = (old_row['name'] or '').strip()
+            new_name = (self.name or '').strip()
+            old_cat = (old_row['category'] or 'wood').strip().lower()
+            new_cat = (self.category or 'wood').strip().lower()
+            if (old_name != new_name or old_cat != new_cat) and new_name:
+                self._sync_related_finish_references(old_name, old_cat)
+
+    def _sync_related_finish_references(self, old_name, old_category):
+        """Propagate Finish name/category edits to linked Samples and BuyerMasters."""
+        new_name = (self.name or '').strip()
+        old_cat = (old_category or 'wood').strip().lower()
+        new_cat = (self.category or 'wood').strip().lower()
+        new_field = FINISH_CATEGORY_FIELDS.get(new_cat, 'wood_finish')
+        all_fields = list(FINISH_CATEGORY_FIELDS.values())
+
+        def sync_record(obj, is_sample=False):
+            changed = False
+            fk_match = bool(is_sample and getattr(obj, 'finish_id', None) == self.pk)
+
+            if old_cat == new_cat:
+                if old_name:
+                    for field_name in all_fields:
+                        raw_val = getattr(obj, field_name) or ''
+                        tokens = _split_finish_tokens(raw_val)
+                        if tokens and any(t.lower() == old_name.lower() for t in tokens):
+                            replaced = _dedupe_finish_tokens(
+                                [new_name if t.lower() == old_name.lower() else t for t in tokens]
+                            )
+                            new_val = " / ".join(replaced)
+                            if raw_val != new_val:
+                                setattr(obj, field_name, new_val)
+                                changed = True
+                if fk_match and not any((getattr(obj, f) or '').strip() for f in all_fields):
+                    setattr(obj, new_field, new_name)
+                    changed = True
+            else:
+                moved = False
+                if old_name:
+                    for field_name in all_fields:
+                        raw_val = getattr(obj, field_name) or ''
+                        tokens = _split_finish_tokens(raw_val)
+                        if tokens and any(t.lower() == old_name.lower() for t in tokens):
+                            moved = True
+                            if field_name != new_field:
+                                kept = [t for t in tokens if t.lower() != old_name.lower()]
+                                new_val = " / ".join(kept)
+                                if raw_val != new_val:
+                                    setattr(obj, field_name, new_val)
+                                    changed = True
+                if moved or fk_match:
+                    target_raw = getattr(obj, new_field) or ''
+                    target_tokens = _split_finish_tokens(target_raw)
+                    updated_target = _dedupe_finish_tokens([
+                        new_name if (old_name and t.lower() == old_name.lower()) else t
+                        for t in target_tokens
+                    ])
+                    if new_name.lower() not in [t.lower() for t in updated_target]:
+                        updated_target.append(new_name)
+                    target_val = " / ".join(updated_target)
+                    if target_raw != target_val:
+                        setattr(obj, new_field, target_val)
+                        changed = True
+
+            active_parts = [p.strip() for p in (getattr(obj, f) for f in all_fields) if p and p.strip()]
+            if active_parts:
+                new_fc = " / ".join(active_parts)
+            elif old_name and getattr(obj, 'finish_color', None):
+                fc_tokens = _split_finish_tokens(obj.finish_color)
+                if any(t.lower() == old_name.lower() for t in fc_tokens):
+                    fc_replaced = _dedupe_finish_tokens(
+                        [new_name if t.lower() == old_name.lower() else t for t in fc_tokens]
+                    )
+                    new_fc = " / ".join(fc_replaced)
+                else:
+                    new_fc = obj.finish_color
+            elif fk_match:
+                new_fc = new_name
+            else:
+                new_fc = getattr(obj, 'finish_color', None)
+
+            if (getattr(obj, 'finish_color', None) or '') != (new_fc or ''):
+                obj.finish_color = new_fc
+                changed = True
+            return changed
+
+        with transaction.atomic():
+            sync_fields = all_fields + ['finish_color']
+
+            sample_query = Q(finish=self)
+            if old_name:
+                sample_query |= (
+                    Q(wood_finish__icontains=old_name)
+                    | Q(metal_finish__icontains=old_name)
+                    | Q(marble_finish__icontains=old_name)
+                    | Q(fabric_type__icontains=old_name)
+                    | Q(plastic_type__icontains=old_name)
+                    | Q(finish_color__icontains=old_name)
+                )
+            samples_to_update = [
+                s for s in Sample.objects.filter(sample_query) if sync_record(s, is_sample=True)
+            ]
+            if samples_to_update:
+                Sample.objects.bulk_update(samples_to_update, sync_fields)
+
+            if old_name:
+                bm_query = (
+                    Q(wood_finish__icontains=old_name)
+                    | Q(metal_finish__icontains=old_name)
+                    | Q(marble_finish__icontains=old_name)
+                    | Q(fabric_type__icontains=old_name)
+                    | Q(plastic_type__icontains=old_name)
+                    | Q(finish_color__icontains=old_name)
+                )
+                bms_to_update = [
+                    bm for bm in BuyerMaster.objects.filter(bm_query) if sync_record(bm, is_sample=False)
+                ]
+                if bms_to_update:
+                    BuyerMaster.objects.bulk_update(bms_to_update, sync_fields)
 
 
 # ────────────────────────── Existing ERP Models ──────────────────────────────────────────────────────
@@ -220,6 +380,8 @@ class Sample(models.Model):
         if active_parts:
             self.finish_color = " / ".join(active_parts)
         elif not self.finish_color and self.finish:
+            cat_field = FINISH_CATEGORY_FIELDS.get((self.finish.category or 'wood').strip().lower(), 'wood_finish')
+            setattr(self, cat_field, self.finish.name)
             self.finish_color = self.finish.name
 
         super().save(*args, **kwargs)
@@ -308,7 +470,7 @@ class BuyerMaster(models.Model):
     # Price & Quantity details
     price_usd = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, verbose_name='Price (USD)')
     fob_city = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, verbose_name='FOB CITY (Price per Unit)')
-    units = models.IntegerField(default=1, verbose_name='Units')
+    units = models.IntegerField(default=0, verbose_name='Units')
     ctn = models.CharField(max_length=150, null=True, blank=True, verbose_name='CTN (Units per Box)')
     total_cbm = models.DecimalField(max_digits=12, decimal_places=4, null=True, blank=True, verbose_name='Total CBM')
     total_amount = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True, verbose_name='Total Amount')
