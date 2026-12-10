@@ -331,7 +331,7 @@ function BuyerMasters() {
     size_height: '',
     price_usd: '',
     fob_city: '',
-    units: 1,
+    units: 0,
     ctn: '',
     cbm: '',
     total_cbm: '',
@@ -645,7 +645,7 @@ function BuyerMasters() {
     const buyer = buyers.find(b => String(b.id) === String(effectiveBuyerId));
     const cbmVal = parseFloat(s.cbm) || 0;
     const priceVal = parseFloat(s.usd) || 0;
-    const unitsVal = 1;
+    const unitsVal = 0;
     return {
       queueId: makeQueueId(sampleId),
       sampleId: s.id,
@@ -1023,11 +1023,15 @@ function BuyerMasters() {
 
       const updatedFormData = { ...existing.formData, [name]: value };
       if (name === 'units' || name === 'cbm' || name === 'price_usd') {
-        const u = parseInt(updatedFormData.units) || 0;
-        const c = parseFloat(updatedFormData.cbm) || 0;
-        const p = parseFloat(updatedFormData.price_usd) || 0;
-        if (u && c) updatedFormData.total_cbm = (u * c).toFixed(4);
-        if (u && p) updatedFormData.total_amount = (u * p).toFixed(2);
+        const u = parseInt(updatedFormData.units, 10) || 0;
+        const c = parseFloat(updatedFormData.cbm);
+        const p = parseFloat(updatedFormData.price_usd);
+        if (updatedFormData.units !== '' && updatedFormData.cbm !== '' && updatedFormData.cbm !== null && !isNaN(c)) {
+          updatedFormData.total_cbm = (u * c).toFixed(4);
+        }
+        if (updatedFormData.units !== '' && updatedFormData.price_usd !== '' && updatedFormData.price_usd !== null && !isNaN(p)) {
+          updatedFormData.total_amount = (u * p).toFixed(2);
+        }
       }
 
       const nextErrs = { ...(existing.fieldErrors || {}) };
@@ -1466,11 +1470,15 @@ function BuyerMasters() {
     setFormData(prev => {
       const next = { ...prev, [name]: value };
       if (name === 'units' || name === 'cbm' || name === 'price_usd') {
-        const u = parseInt(next.units) || 0;
-        const c = parseFloat(next.cbm) || 0;
-        const p = parseFloat(next.price_usd) || 0;
-        if (u && c) next.total_cbm = (u * c).toFixed(4);
-        if (u && p) next.total_amount = (u * p).toFixed(2);
+        const u = parseInt(next.units, 10) || 0;
+        const c = parseFloat(next.cbm);
+        const p = parseFloat(next.price_usd);
+        if (next.units !== '' && next.cbm !== '' && next.cbm !== null && !isNaN(c)) {
+          next.total_cbm = (u * c).toFixed(4);
+        }
+        if (next.units !== '' && next.price_usd !== '' && next.price_usd !== null && !isNaN(p)) {
+          next.total_amount = (u * p).toFixed(2);
+        }
       }
       return next;
     });
@@ -1527,7 +1535,9 @@ function BuyerMasters() {
     if (selectedSample) {
       const cbmVal = parseFloat(selectedSample.cbm) || 0;
       const priceVal = parseFloat(selectedSample.usd) || 0;
-      const unitsVal = parseInt(formData.units) || 1;
+      const unitsVal = (formData.units !== '' && formData.units !== null && formData.units !== undefined)
+        ? (parseInt(formData.units, 10) || 0)
+        : 0;
 
       setFormData(prev => ({
         ...prev,
@@ -1666,7 +1676,7 @@ function BuyerMasters() {
                 cbm: s.cbm || '',
                 price_usd: s.price_usd || '',
                 fob_city: s.fob_city || '',
-                units: s.units !== undefined && s.units !== null ? s.units : 1,
+                units: s.units !== undefined && s.units !== null ? s.units : 0,
                 ctn: s.ctn || '',
                 total_cbm: s.total_cbm || '',
                 total_amount: s.total_amount || '',
@@ -1735,7 +1745,7 @@ function BuyerMasters() {
                     cbm: bm.cbm || '',
                     price_usd: bm.price_usd || '',
                     fob_city: bm.fob_city || '',
-                    units: bm.units !== undefined && bm.units !== null ? bm.units : 1,
+                    units: bm.units !== undefined && bm.units !== null ? bm.units : 0,
                     ctn: bm.ctn || '',
                     total_cbm: bm.total_cbm || '',
                     total_amount: bm.total_amount || '',
@@ -2639,7 +2649,7 @@ function BuyerMasters() {
                             }}
                             value={formData.units}
                             onChange={handleChange}
-                            placeholder="e.g. 1"
+                            placeholder="e.g. 0"
                           />
                           {errors.units && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#dc2626', fontSize: '0.78rem', marginTop: '4px' }}>
@@ -3657,7 +3667,7 @@ function BuyerMasters() {
                                   }}
                                   value={activeItem.formData.units}
                                   onChange={e => updateActiveField('units', e.target.value)}
-                                  placeholder="e.g. 1"
+                                  placeholder="e.g. 0"
                                 />
                                 {activeItem.fieldErrors?.units && (
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#dc2626', fontSize: '0.78rem', marginTop: '4px' }}>
@@ -4876,7 +4886,7 @@ function BuyerMasters() {
                       <td>{q.formData.product_name || '—'}</td>
                       <td>{q.formData.finish_color || q.formData.wood_type || '—'}</td>
                       <td>${parseFloat(q.formData.price_usd || 0).toFixed(2)}</td>
-                      <td>{q.formData.units || 1}</td>
+                      <td>{q.formData.units ?? 0}</td>
                       <td><strong>${parseFloat(q.formData.total_amount || 0).toFixed(2)}</strong></td>
                       <td>
                         <span className={`bm-badge ${q.status === 'saved' ? 'bm-badge-saved' : q.status === 'error' ? 'bm-badge-error' : 'bm-badge-editing'}`}>

@@ -197,14 +197,12 @@ def generate_general_pi_excel(ws, pi, items, temp_files):
 
     col_widths = {
         1: 5, 2: 12, 3: 12, 4: 14, 5: 20,
-        6: 30, 7: 7, 8: 7, 9: 7, 10: 12,
+        6: 30, 7: 8, 8: 8, 9: 8, 10: 12,
         11: 14, 12: 9, 13: 12, 14: 9, 15: 12, 16: 14, 17: 22
     }
     for col_idx, width in col_widths.items():
         col_letter = get_column_letter(col_idx)
         ws.column_dimensions[col_letter].width = width
-        if col_idx == 9:
-            ws.column_dimensions[col_letter].hidden = True
 
     for idx, item in enumerate(items, 1):
         ws.row_dimensions[curr_row].height = 80
@@ -237,9 +235,20 @@ def generate_general_pi_excel(ws, pi, items, temp_files):
         c.alignment = align_left
         c.border = border_all
 
-        l = float(item.size_length) if item.size_length else ""
-        b_dim = float(item.size_breadth) if item.size_breadth else ""
-        h = float(item.size_height) if item.size_height else ""
+        bm = item.buyer_master
+        sample_obj = bm.sample if bm else None
+        l_val = item.size_length if item.size_length is not None else (
+            bm.size_length if bm and bm.size_length is not None else (sample_obj.size_length if sample_obj else None)
+        )
+        b_val = item.size_breadth if item.size_breadth is not None else (
+            bm.size_breadth if bm and bm.size_breadth is not None else (sample_obj.size_breadth if sample_obj else None)
+        )
+        h_val = item.size_height if item.size_height is not None else (
+            bm.size_height if bm and bm.size_height is not None else (sample_obj.size_height if sample_obj else None)
+        )
+        l = float(l_val) if l_val is not None else ""
+        b_dim = float(b_val) if b_val is not None else ""
+        h = float(h_val) if h_val is not None else ""
         
         c_l = ws.cell(row=curr_row, column=7, value=l)
         c_l.font = font_regular

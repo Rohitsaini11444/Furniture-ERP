@@ -1393,7 +1393,8 @@ class BuyerMasterViewSet(viewsets.ModelViewSet):
                 size_hgt = parse_dec(cells[height_idx] if height_idx is not None and height_idx < len(cells) else None)
 
             price_usd = parse_dec(cells[usd_idx] if usd_idx is not None and usd_idx < len(cells) else None)
-            units_val = int(parse_dec(cells[units_idx]) or 1) if units_idx is not None and units_idx < len(cells) else 1
+            raw_units_dec = parse_dec(cells[units_idx]) if units_idx is not None and units_idx < len(cells) else None
+            units_val = int(raw_units_dec) if raw_units_dec is not None else 0
             cbm_val = parse_dec(cells[cbm_idx] if cbm_idx is not None and cbm_idx < len(cells) else None)
 
             v_price = parse_dec(cells[vendor_price_idx] if vendor_price_idx is not None and vendor_price_idx < len(cells) else None)
@@ -4803,7 +4804,15 @@ class StockOriginBreakdownView(APIView):
         unit_id = request.query_params.get('unit_id')
 
         items = StockItem.objects.filter(stock_type=stock_type).select_related(
-            'po_item', 'po_item__supplier_po', 'po_item__supplier_po__supplier', 'buyer'
+            'po_item',
+            'po_item__buyer',
+            'po_item__buyer_pi_item__buyer_pi__buyer',
+            'po_item__supplier_po',
+            'po_item__supplier_po__supplier',
+            'po_item__supplier_po__buyer_pi__buyer',
+            'buyer',
+            'buyer_master__buyer',
+            'sample__buyer',
         )
 
         if unit_id and unit_id != 'all':
@@ -4844,6 +4853,19 @@ class StockOriginBreakdownView(APIView):
             item_price = float(item.unit_price or 0)
             po_breakdown[po_key]['total_qty'] += item_qty
             po_breakdown[po_key]['total_amount_inr'] += (item_qty * item_price)
+
+            resolved_buyer = (
+                item.buyer
+                or (item.po_item.buyer if item.po_item else None)
+                or (
+                    item.po_item.buyer_pi_item.buyer_pi.buyer
+                    if (item.po_item and item.po_item.buyer_pi_item and item.po_item.buyer_pi_item.buyer_pi)
+                    else None
+                )
+                or (po.buyer_pi.buyer if (po and po.buyer_pi) else None)
+                or (item.buyer_master.buyer if item.buyer_master else None)
+                or (item.sample.buyer if item.sample else None)
+            )
             
             po_breakdown[po_key]['items_list'].append({
                 'id': str(item.id),
@@ -4852,7 +4874,9 @@ class StockOriginBreakdownView(APIView):
                 'quantity': item_qty,
                 'unit_price': item_price,
                 'location': item.location or 'Main Warehouse',
-                'buyer_name': item.buyer.name if item.buyer else 'General Stock',
+                'buyer_id': str(resolved_buyer.id) if resolved_buyer else '',
+                'buyer_name': resolved_buyer.name if resolved_buyer else 'General Stock',
+                'buyer_code': resolved_buyer.code if resolved_buyer else '',
                 'created_at': item.created_at.strftime('%Y-%m-%d %H:%M')
             })
 

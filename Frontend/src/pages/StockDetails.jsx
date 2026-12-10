@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useLayoutEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft, Package, Layers, FileText, Calendar, UserCheck,
+  ArrowLeft, Package, Layers, FileText, Calendar, UserCheck, Users,
   Building2, CheckCircle2, Search, Filter, MapPin, Download, RefreshCw, ChevronRight
 } from 'lucide-react';
 import api from '../api/axios';
@@ -101,6 +101,7 @@ export default function StockDetails() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [poFilter, setPoFilter] = useState('all');
+  const [buyerFilter, setBuyerFilter] = useState('all');
   const [unitsList, setUnitsList] = useState([]);
   const [unitFilter, setUnitFilter] = useState('all');
 
@@ -137,31 +138,65 @@ export default function StockDetails() {
     fetchBreakdown();
   }, [currentStage.key, unitFilter]);
 
-  // Compute filtered batches and items based on search query and PO filter
+  const buyerOptions = useMemo(() => {
+    const map = new Map();
+    (breakdownData || []).forEach(batch => {
+      if (poFilter !== 'all' && batch.po_number !== poFilter) return;
+      (batch.items_list || []).forEach(item => {
+        const name = (item.buyer_name || 'General Stock').trim() || 'General Stock';
+        const qty = parseFloat(item.quantity) || 0;
+        map.set(name, (map.get(name) || 0) + qty);
+      });
+    });
+    return Array.from(map.entries())
+      .sort(([a], [b]) => {
+        if (a === 'General Stock') return 1;
+        if (b === 'General Stock') return -1;
+        return a.localeCompare(b);
+      })
+      .map(([name, qty]) => ({ name, qty }));
+  }, [breakdownData, poFilter]);
+
+  // Compute filtered batches and items based on search query, buyer filter, and PO filter
   const filteredBatches = useMemo(() => {
     if (!breakdownData || breakdownData.length === 0) return [];
+
+    const q = searchQuery.toLowerCase().trim();
 
     return breakdownData.map(batch => {
       if (poFilter !== 'all' && batch.po_number !== poFilter) {
         return null;
       }
 
-      const q = searchQuery.toLowerCase().trim();
-      if (!q) return batch;
+      let items = batch.items_list || [];
+      if (buyerFilter !== 'all') {
+        items = items.filter(item => ((item.buyer_name || 'General Stock').trim() || 'General Stock') === buyerFilter);
+        if (items.length === 0) return null;
+      }
+
+      if (!q) {
+        if (buyerFilter === 'all') return batch;
+        return {
+          ...batch,
+          items_list: items,
+          total_qty: items.reduce((acc, it) => acc + (parseFloat(it.quantity) || 0), 0)
+        };
+      }
 
       const poMatch = (batch.po_number || '').toLowerCase().includes(q) ||
                       (batch.supplier_name || '').toLowerCase().includes(q) ||
                       (batch.supervisor || '').toLowerCase().includes(q);
 
-      const matchingItems = (batch.items_list || []).filter(item =>
+      const matchingItems = items.filter(item =>
         poMatch ||
         (item.style_no || '').toLowerCase().includes(q) ||
         (item.item_name || '').toLowerCase().includes(q) ||
         (item.buyer_name || '').toLowerCase().includes(q) ||
+        (item.buyer_code || '').toLowerCase().includes(q) ||
         (item.location || '').toLowerCase().includes(q)
       );
 
-      if (matchingItems.length === 0 && !poMatch) return null;
+      if (matchingItems.length === 0) return null;
 
       return {
         ...batch,
@@ -169,7 +204,7 @@ export default function StockDetails() {
         total_qty: matchingItems.reduce((acc, it) => acc + (parseFloat(it.quantity) || 0), 0)
       };
     }).filter(Boolean);
-  }, [breakdownData, searchQuery, poFilter]);
+  }, [breakdownData, searchQuery, poFilter, buyerFilter]);
 
   // Export to Excel function
   const handleExportExcel = () => {
@@ -566,27 +601,51 @@ export default function StockDetails() {
             </button>
           </div>
 
-          <select
-            value={poFilter}
-            onChange={e => setPoFilter(e.target.value)}
-            style={{
-              width: '100%',
-              padding: '0.65rem 1rem',
-              borderRadius: '12px',
-              border: '1px solid #cbd5e1',
-              fontSize: '0.88rem',
-              backgroundColor: '#ffffff',
-              cursor: 'pointer',
-              fontWeight: 600,
-              color: '#0f172a',
-              boxSizing: 'border-box'
-            }}
-          >
-            <option value="all">All PO Batches</option>
-            {breakdownData.map((b, i) => (
-              <option key={i} value={b.po_number}>{b.po_number} ({b.total_qty} pcs)</option>
-            ))}
-          </select>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+            <select
+              value={buyerFilter}
+              onChange={e => setBuyerFilter(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '0.65rem 0.75rem',
+                borderRadius: '12px',
+                border: '1px solid #cbd5e1',
+                fontSize: '0.84rem',
+                backgroundColor: '#ffffff',
+                cursor: 'pointer',
+                fontWeight: 600,
+                color: '#0f172a',
+                boxSizing: 'border-box'
+              }}
+            >
+              <option value="all">All Buyers</option>
+              {buyerOptions.map(b => (
+                <option key={b.name} value={b.name}>{b.name} ({b.qty} pcs)</option>
+              ))}
+            </select>
+
+            <select
+              value={poFilter}
+              onChange={e => setPoFilter(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '0.65rem 0.75rem',
+                borderRadius: '12px',
+                border: '1px solid #cbd5e1',
+                fontSize: '0.84rem',
+                backgroundColor: '#ffffff',
+                cursor: 'pointer',
+                fontWeight: 600,
+                color: '#0f172a',
+                boxSizing: 'border-box'
+              }}
+            >
+              <option value="all">All PO Batches</option>
+              {breakdownData.map((b, i) => (
+                <option key={i} value={b.po_number}>{b.po_number} ({b.total_qty} pcs)</option>
+              ))}
+            </select>
+          </div>
         </div>
       ) : (
         /* Desktop Search Toolbar (Original Layout) */
@@ -643,6 +702,29 @@ export default function StockDetails() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <UserCheck size={16} color="#059669" />
+            <select
+              value={buyerFilter}
+              onChange={e => setBuyerFilter(e.target.value)}
+              style={{
+                padding: '0.55rem 1rem',
+                borderRadius: '10px',
+                border: '1px solid #cbd5e1',
+                fontSize: '0.88rem',
+                backgroundColor: '#ffffff',
+                cursor: 'pointer',
+                fontWeight: 600,
+                color: '#0f172a'
+              }}
+            >
+              <option value="all">All Buyers</option>
+              {buyerOptions.map(b => (
+                <option key={b.name} value={b.name}>{b.name} ({b.qty} pcs)</option>
+              ))}
+            </select>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <Filter size={16} color="#64748b" />
             <select
               value={poFilter}
@@ -677,7 +759,9 @@ export default function StockDetails() {
           <Package size={48} style={{ margin: '0 auto 0.75rem', color: '#94a3b8', opacity: 0.5 }} />
           <h3 style={{ margin: 0, color: '#334155', fontWeight: 800 }}>No Stock Batches Found</h3>
           <p style={{ color: '#64748b', fontSize: '0.88rem', marginTop: '4px' }}>
-            {searchQuery || poFilter !== 'all' ? 'Try adjusting your search query or PO filter.' : `No items are currently registered in ${currentStage.title}.`}
+            {(searchQuery || poFilter !== 'all' || buyerFilter !== 'all' || unitFilter !== 'all')
+              ? 'Try adjusting your search query, buyer, unit, or PO filter.'
+              : `No items are currently registered in ${currentStage.title}.`}
           </p>
         </div>
       ) : (
@@ -764,6 +848,20 @@ export default function StockDetails() {
                       <UserCheck size={15} />
                       <span>Handling Supervisor: <strong style={{ color: '#5b21b6' }}>{batch.supervisor}</strong></span>
                     </div>
+
+                    {!isMobile && <span style={{ color: '#cbd5e1' }}>|</span>}
+
+                    {(() => {
+                      const uniqueBuyers = Array.from(new Set((batch.items_list || []).map(it => it.buyer_name).filter(Boolean)));
+                      const namedBuyers = uniqueBuyers.filter(b => b !== 'General Stock');
+                      const buyerLabel = (namedBuyers.length > 0 ? namedBuyers : uniqueBuyers).join(', ') || 'General Stock';
+                      return (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#059669' }}>
+                          <Users size={15} />
+                          <span>Buyer: <strong style={{ color: '#065f46' }}>{buyerLabel}</strong></span>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>

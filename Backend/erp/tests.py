@@ -678,6 +678,9 @@ class BuyerPIExportTests(APITestCase):
             description="Slein Small 1 Drawer Nightstand",
             wood_type="Mango",
             wood_finish="Walnut",
+            size_length=Decimal("120.00"),
+            size_breadth=Decimal("45.00"),
+            size_height=Decimal("80.00"),
             price_usd=Decimal("47.50"),
             cbm=Decimal("0.1300"),
             units=300,
@@ -696,6 +699,9 @@ class BuyerPIExportTests(APITestCase):
             description="Slein Queen Headboard With Frame",
             wood_type="Mango",
             wood_finish="Natural",
+            size_length=Decimal("180.00"),
+            size_breadth=Decimal("15.00"),
+            size_height=Decimal("90.00"),
             price_usd=Decimal("81.00"),
             cbm=Decimal("0.1500"),
             units=100,
@@ -721,6 +727,9 @@ class BuyerPIExportTests(APITestCase):
             product_name=self.bm1.product_name,
             barcode="365771",
             buyer_no="158591",
+            size_length=Decimal("120.00"),
+            size_breadth=Decimal("45.00"),
+            size_height=Decimal("80.00"),
             cbm=Decimal("0.1300"),
             price_usd=Decimal("47.50"),
             units=300,
@@ -753,6 +762,15 @@ class BuyerPIExportTests(APITestCase):
         ws = wb.active
         # Header + 2 items + totals row
         self.assertEqual(ws.cell(row=2, column=1).value, "S. No.")
+        # Size CMs spans cols 7, 8, 9 (G=L, H=B, I=H) and Height column I must NOT be hidden
+        self.assertFalse(bool(ws.column_dimensions['I'].hidden))
+        self.assertEqual(ws.cell(row=3, column=7).value, 120.0)
+        self.assertEqual(ws.cell(row=3, column=8).value, 45.0)
+        self.assertEqual(ws.cell(row=3, column=9).value, 80.0)
+        # Fallback from BuyerMaster on item2
+        self.assertEqual(ws.cell(row=4, column=7).value, 180.0)
+        self.assertEqual(ws.cell(row=4, column=8).value, 15.0)
+        self.assertEqual(ws.cell(row=4, column=9).value, 90.0)
 
     def test_export_general_format_selected_items(self):
         url = reverse('buyer-pi-export-excel', args=[self.pi.id])
@@ -950,5 +968,254 @@ class SampleInwardIntegerValidationTests(APITestCase):
             }]
         }, format='json')
         self.assertEqual(res_po_ok.status_code, status.HTTP_201_CREATED)
+
+
+class UnitsDefaultAndStockBreakdownTests(APITestCase):
+    def setUp(self):
+        from erp.models import Buyer, BuyerPI, Supplier, SupplierPO, SupplierPOItem, StockItem
+        self.admin = User.objects.create_user(
+            username='admin_units_stock',
+            password='testpassword123',
+            role=RoleChoices.ADMIN
+        )
+        self.client.force_authenticate(user=self.admin)
+        self.buyer = Buyer.objects.create(name="EF (PYC)", code="PYC")
+        self.buyer_pi = BuyerPI.objects.create(pi_no="PI-STOCK-1", buyer=self.buyer)
+        self.supplier = Supplier.objects.create(name="Raw Wood Supplier")
+        self.po = SupplierPO.objects.create(
+            po_number="PO-RAW-1",
+            po_date="2026-12-09",
+            supplier=self.supplier,
+            buyer_pi=self.buyer_pi,
+        )
+        self.po_item = SupplierPOItem.objects.create(
+            supplier_po=self.po,
+            description="2407-027 Chair",
+            quantity=Decimal("10"),
+            unit="pcs",
+            rate=Decimal("100.00"),
+            buyer=None,
+        )
+        self.raw_stock = StockItem.objects.create(
+            stock_type="raw",
+            po_item=self.po_item,
+            style_no="2407-027",
+            item_name="Chair",
+            quantity=Decimal("10"),
+            unit="pcs",
+            buyer=None,
+        )
+
+    def test_buyer_master_units_defaults_to_zero(self):
+        url = reverse('buyer-master-list')
+        res = self.client.post(url, {
+            'buyer': str(self.buyer.id),
+            'style_no': 'STY-DEF-0',
+            'buyer_code': 'PYC',
+            'product_name': 'Default Zero Chair',
+            'price_usd': '50.00',
+            'cbm': '0.1000',
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['units'], 0)
+
+        # Also accepts empty string units as 0
+        res2 = self.client.post(url, {
+            'buyer': str(self.buyer.id),
+            'style_no': 'STY-DEF-EMPTY',
+            'buyer_code': 'PYC',
+            'product_name': 'Empty Units Chair',
+            'units': '',
+        }, format='json')
+        self.assertEqual(res2.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res2.data['units'], 0)
+
+    def test_stock_origin_breakdown_resolves_buyer_fallback(self):
+        url = reverse('stock-origin-breakdown')
+        res = self.client.get(url, {'stock_type': 'raw'})
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        batches = res.data['po_breakdown']
+        self.assertEqual(len(batches), 1)
+        item_entry = batches[0]['items_list'][0]
+        self.assertEqual(item_entry['buyer_name'], "EF (PYC)")
+        self.assertEqual(item_entry['buyer_code'], "PYC")
+        self.assertEqual(item_entry['buyer_id'], str(self.buyer.id))
+
+    def test_po_and_pi_require_manual_numbers_no_autofill(self):
+        po_url = reverse('supplier-po-list')
+        # Blank or missing PO number must fail instead of auto-assigning PO-N
+        res_blank_po = self.client.post(po_url, {
+            'po_number': '   ',
+            'po_date': '2026-12-10',
+            'supplier': str(self.supplier.id),
+            'items': [{
+                'description': '2407-027 Chair',
+                'quantity': '5',
+                'unit': 'pcs',
+                'rate': '100.00',
+            }],
+        }, format='json')
+        self.assertEqual(res_blank_po.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('po_number', res_blank_po.data)
+
+        # Manual PO number should be trimmed and accepted
+        res_manual_po = self.client.post(po_url, {
+            'po_number': '  MAN-PO-901  ',
+            'po_date': '2026-12-10',
+            'supplier': str(self.supplier.id),
+            'items': [{
+                'description': '2407-027 Chair',
+                'quantity': '5',
+                'unit': 'pcs',
+                'rate': '100.00',
+            }],
+        }, format='json')
+        self.assertEqual(res_manual_po.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_manual_po.data['po_number'], 'MAN-PO-901')
+
+        # Partial PATCH without po_number should still succeed
+        detail_url = reverse('supplier-po-detail', args=[res_manual_po.data['id']])
+        res_patch = self.client.patch(detail_url, {'remarks': 'Updated remark'}, format='json')
+        self.assertEqual(res_patch.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_patch.data['po_number'], 'MAN-PO-901')
+
+        # Blank BuyerPI number must fail
+        pi_url = reverse('buyer-pi-list')
+        res_blank_pi = self.client.post(pi_url, {
+            'pi_no': '   ',
+            'pi_date': '2026-12-10',
+            'buyer': str(self.buyer.id),
+            'items': [{
+                'style_no': 'STY-1',
+                'product_name': 'Chair',
+                'units': 2,
+                'price_usd': '25.00',
+            }],
+        }, format='json')
+        self.assertEqual(res_blank_pi.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('pi_no', res_blank_pi.data)
+
+
+class FinishRenameSyncTests(APITestCase):
+    def setUp(self):
+        from erp.models import Finish, FinishCategory, Sample, Buyer, BuyerMaster
+        self.Finish = Finish
+        self.FinishCategory = FinishCategory
+        self.Sample = Sample
+        self.Buyer = Buyer
+        self.BuyerMaster = BuyerMaster
+
+        self.admin = User.objects.create_user(
+            username='admin_finish_sync',
+            password='testpassword123',
+            role=RoleChoices.ADMIN,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        self.buyer = Buyer.objects.create(name="EF", code="PYC-FS")
+        self.finish_wash = Finish.objects.create(
+            category=FinishCategory.WOOD,
+            name="Wash Walnut",
+            finish_code="FIN-123",
+            wood_type="Mango Wood",
+        )
+        self.finish_metal = Finish.objects.create(
+            category=FinishCategory.METAL,
+            name="Antique Brass",
+            finish_code="MET-01",
+        )
+        self.finish_other = Finish.objects.create(
+            category=FinishCategory.WOOD,
+            name="Walnut",
+            finish_code="FIN-999",
+        )
+
+        self.sample_single = Sample.objects.create(
+            sample_id="2310-237",
+            style_no="2310-237",
+            buyer=self.buyer,
+            product_name="Stein 2 Drawer Console Table",
+            finish=self.finish_wash,
+            wood_finish="Wash Walnut",
+        )
+        self.sample_multi = Sample.objects.create(
+            sample_id="2310-238",
+            style_no="2310-238",
+            buyer=self.buyer,
+            product_name="Two-Tone Sideboard",
+            finish=self.finish_other,
+            wood_finish="Walnut / Wash Walnut",
+            metal_finish="Antique Brass",
+        )
+        self.bm_linked = BuyerMaster.objects.create(
+            buyer=self.buyer,
+            sample=self.sample_single,
+            style_no="2310-237",
+            buyer_code="PYC-01",
+            product_name="Stein 2 Drawer Console Table",
+            wood_finish="Wash Walnut",
+            metal_finish="Antique Brass",
+        )
+
+    def test_finish_rename_via_api_syncs_samples_and_buyer_masters(self):
+        url = reverse('finish-detail', args=[self.finish_wash.id])
+        res = self.client.patch(url, {'name': 'Washed Walnut'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+        self.sample_single.refresh_from_db()
+        self.sample_multi.refresh_from_db()
+        self.bm_linked.refresh_from_db()
+
+        self.assertEqual(self.sample_single.wood_finish, 'Washed Walnut')
+        self.assertEqual(self.sample_single.finish_color, 'Washed Walnut')
+        self.assertEqual(self.sample_multi.wood_finish, 'Walnut / Washed Walnut')
+        self.assertEqual(self.sample_multi.finish_color, 'Walnut / Washed Walnut / Antique Brass')
+        self.assertEqual(self.bm_linked.wood_finish, 'Washed Walnut')
+        self.assertEqual(self.bm_linked.finish_color, 'Washed Walnut / Antique Brass')
+
+    def test_finish_rename_is_token_exact_and_category_moves_sync(self):
+        # Renaming "Walnut" must NOT touch "Wash Walnut"
+        self.finish_other.name = "Dark Walnut"
+        self.finish_other.save()
+
+        self.sample_single.refresh_from_db()
+        self.sample_multi.refresh_from_db()
+        self.assertEqual(self.sample_single.wood_finish, 'Wash Walnut')
+        self.assertEqual(self.sample_multi.wood_finish, 'Dark Walnut / Wash Walnut')
+
+        # Category change + rename moves finish token cleanly across category columns
+        self.finish_metal.category = self.FinishCategory.PLASTIC
+        self.finish_metal.name = "Brass Polymer"
+        self.finish_metal.save()
+
+        self.sample_multi.refresh_from_db()
+        self.bm_linked.refresh_from_db()
+        self.assertEqual(self.sample_multi.metal_finish, '')
+        self.assertEqual(self.sample_multi.plastic_type, 'Brass Polymer')
+        self.assertEqual(self.sample_multi.finish_color, 'Dark Walnut / Wash Walnut / Brass Polymer')
+        self.assertEqual(self.bm_linked.metal_finish, '')
+        self.assertEqual(self.bm_linked.plastic_type, 'Brass Polymer')
+
+    def test_backfill_repairs_already_stale_sample_and_buyer_master(self):
+        import importlib
+        from django.apps import apps
+        mig = importlib.import_module('erp.migrations.0049_sync_stale_sample_finishes')
+
+        # Simulate DB already renamed BEFORE Finish.save() sync existed
+        self.Finish.objects.filter(pk=self.finish_wash.pk).update(name='Washed Walnut')
+
+        self.sample_single.refresh_from_db()
+        self.assertEqual(self.sample_single.wood_finish, 'Wash Walnut')
+
+        mig.sync_stale_sample_finishes(apps, None)
+
+        self.sample_single.refresh_from_db()
+        self.bm_linked.refresh_from_db()
+        self.assertEqual(self.sample_single.wood_finish, 'Washed Walnut')
+        self.assertEqual(self.sample_single.finish_color, 'Washed Walnut')
+        self.assertEqual(self.bm_linked.wood_finish, 'Washed Walnut')
+
+
+
 
 

@@ -210,11 +210,7 @@ function BuyerPIs() {
           fetchBuyerMasters(location.state.draftData.buyer);
         }
       } else {
-        const randomNum = Math.floor(1000000 + Math.random() * 9000000);
-        setFormData({
-          ...emptyForm,
-          pi_no: `P${randomNum}`,
-        });
+        setFormData(emptyForm);
         setEditingId(null);
       }
     }
@@ -392,7 +388,7 @@ function BuyerPIs() {
           finish_color: '',
           cbm: '',
           price_usd: '',
-          units: 1,
+          units: 0,
           total_cbm: '',
           total_amount: '',
           remarks: '',
@@ -409,9 +405,9 @@ function BuyerPIs() {
       const sample = bm.sample_detail || {};
       const cbmVal = parseFloat(bm.cbm) || parseFloat(sample.cbm) || 0.15;
       const priceVal = parseFloat(bm.price_usd) || parseFloat(sample.usd) || 0;
-      const qty = (bm.units !== undefined && bm.units !== null) ? parseInt(bm.units) : 1;
-      const totCbm = bm.total_cbm ? parseFloat(bm.total_cbm) : (qty * cbmVal);
-      const totAmt = bm.total_amount ? parseFloat(bm.total_amount) : (qty * priceVal);
+      const qty = (bm.units !== undefined && bm.units !== null) ? (parseInt(bm.units, 10) || 0) : 0;
+      const totCbm = (qty > 0 && bm.total_cbm) ? parseFloat(bm.total_cbm) : (qty * cbmVal);
+      const totAmt = (qty > 0 && bm.total_amount) ? parseFloat(bm.total_amount) : (qty * priceVal);
 
       return {
         buyer_master: bm.id,
@@ -1359,13 +1355,14 @@ function BuyerPIs() {
                 {/* Import from Buyer Master */}
                 {formData.buyer && buyerMasters.length > 0 && (() => {
                   const filteredBuyerMasters = buyerMasters.filter(bm => {
-                    if (!styleSearchTerm) return true;
-                    const t = styleSearchTerm.toLowerCase();
+                    const t = styleSearchTerm.trim().toLowerCase();
+                    if (!t) return true;
                     return (
-                      (bm.style_no && bm.style_no.toLowerCase().includes(t)) ||
-                      (bm.product_name && bm.product_name.toLowerCase().includes(t)) ||
-                      (bm.wood_type && bm.wood_type.toLowerCase().includes(t)) ||
-                      (bm.finish_color && bm.finish_color.toLowerCase().includes(t))
+                      (bm.style_no && String(bm.style_no).toLowerCase().includes(t)) ||
+                      (bm.buyer_code && String(bm.buyer_code).toLowerCase().includes(t)) ||
+                      (bm.product_name && String(bm.product_name).toLowerCase().includes(t)) ||
+                      (bm.wood_type && String(bm.wood_type).toLowerCase().includes(t)) ||
+                      (bm.finish_color && String(bm.finish_color).toLowerCase().includes(t))
                     );
                   });
 
@@ -1389,9 +1386,9 @@ function BuyerPIs() {
                       const sample = bm.sample_detail || {};
                       const cbmVal = parseFloat(bm.cbm) || parseFloat(sample.cbm) || 0.15;
                       const priceVal = parseFloat(bm.price_usd) || parseFloat(sample.usd) || 0;
-                      const qty = (bm.units !== undefined && bm.units !== null) ? parseInt(bm.units) : 1;
-                      const totCbm = bm.total_cbm ? parseFloat(bm.total_cbm) : (qty * cbmVal);
-                      const totAmt = bm.total_amount ? parseFloat(bm.total_amount) : (qty * priceVal);
+                      const qty = (bm.units !== undefined && bm.units !== null) ? (parseInt(bm.units, 10) || 0) : 0;
+                      const totCbm = (qty > 0 && bm.total_cbm) ? parseFloat(bm.total_cbm) : (qty * cbmVal);
+                      const totAmt = (qty > 0 && bm.total_amount) ? parseFloat(bm.total_amount) : (qty * priceVal);
 
                       return {
                         buyer_master: bm.id,
@@ -1459,7 +1456,7 @@ function BuyerPIs() {
                         <Search size={16} color="#8b5a2b" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
                         <input
                           type="text"
-                          placeholder="Search styles by number, product name or wood..."
+                          placeholder="Search styles by style no., buyer code, product name or wood/finish..."
                           value={styleSearchTerm}
                           onChange={e => setStyleSearchTerm(e.target.value)}
                           style={{ width: '100%', padding: '0.55rem 0.8rem 0.55rem 2.3rem', borderRadius: '10px', border: '1px solid #e2e8f0', fontSize: '0.88rem', outline: 'none' }}
@@ -1496,6 +1493,11 @@ function BuyerPIs() {
                                   <span style={{ fontWeight: 700, color: '#1e293b', fontSize: '0.9rem', flexShrink: 0 }}>
                                     Style: {bm.style_no}
                                   </span>
+                                  {bm.buyer_code && (
+                                    <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#8b5a2b', backgroundColor: '#fffbeb', padding: '2px 8px', borderRadius: '6px', border: '1px solid #fde68a', flexShrink: 0 }}>
+                                      Buyer Code: {bm.buyer_code}
+                                    </span>
+                                  )}
                                   <span style={{ color: '#475569', fontSize: '0.88rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                     — {bm.product_name}
                                   </span>

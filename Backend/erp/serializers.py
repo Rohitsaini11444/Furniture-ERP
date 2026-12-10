@@ -883,7 +883,7 @@ class BuyerMasterSerializer(serializers.ModelSerializer):
 
     units = serializers.IntegerField(
         min_value=0,
-        default=1,
+        default=0,
         error_messages={
             'min_value': 'Units cannot be negative.',
             'invalid': 'Units must be a valid whole number.'
@@ -1113,7 +1113,7 @@ class BuyerMasterSerializer(serializers.ModelSerializer):
         ]
         for field in numeric_fields:
             if field in data and (data[field] == '' or data[field] is None):
-                data[field] = None
+                data[field] = 0 if field == 'units' else None
         return super().to_internal_value(data)
 
     def validate(self, attrs):
@@ -1521,7 +1521,15 @@ class SupplierPOSerializer(serializers.ModelSerializer):
     extension_logs = POExtensionLogSerializer(many=True, read_only=True)
     supplier_history = POSupplierHistorySerializer(many=True, read_only=True)
     buyer_pi_no = serializers.CharField(source='buyer_pi.pi_no', read_only=True)
-    po_number = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    po_number = serializers.CharField(
+        max_length=100,
+        required=True,
+        allow_blank=False,
+        error_messages={
+            'required': 'PO Number is required.',
+            'blank': 'PO Number is required.',
+        },
+    )
 
     class Meta:
         model = SupplierPO
@@ -1531,11 +1539,24 @@ class SupplierPOSerializer(serializers.ModelSerializer):
     def to_internal_value(self, data):
         if isinstance(data, dict):
             data = data.copy()
+            if isinstance(data.get('po_number'), str):
+                data['po_number'] = data['po_number'].strip()
             if data.get('supervisor') == '' or data.get('supervisor') == 'null':
                 data['supervisor'] = None
             if data.get('buyer_pi') == '' or data.get('buyer_pi') == 'null':
                 data['buyer_pi'] = None
         return super().to_internal_value(data)
+
+    def validate_po_number(self, value):
+        val = str(value or '').strip()
+        if not val:
+            raise serializers.ValidationError("PO Number is required.")
+        qs = SupplierPO.objects.filter(po_number__iexact=val)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(f"Purchase Order '{val}' already exists.")
+        return val
 
     def get_total_amount(self, obj):
         return sum(item.amount or Decimal('0') for item in obj.items.all())
@@ -1604,22 +1625,6 @@ class SupplierPOSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         items_data = validated_data.pop('items', [])
-        if not validated_data.get('po_number'):
-            po_numbers = SupplierPO.objects.values_list('po_number', flat=True)
-            max_num = 0
-            for num_str in po_numbers:
-                if not num_str:
-                    continue
-                m = re.match(r'^PO-(\d+)$', str(num_str).strip(), re.IGNORECASE)
-                if m:
-                    try:
-                        val = int(m.group(1))
-                        if val > max_num:
-                            max_num = val
-                    except ValueError:
-                        pass
-            validated_data['po_number'] = f"PO-{max_num + 1}"
-
         if not validated_data.get('buyer_pi'):
             for it in items_data:
                 if it.get('buyer_pi'):
