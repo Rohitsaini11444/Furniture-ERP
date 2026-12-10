@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, Check, Clock, History, ArrowDownAZ, ArrowUpZA, ArrowUpDown, ArrowDownUp, TrendingDown, TrendingUp } from 'lucide-react';
 
 /**
@@ -13,12 +14,50 @@ import { ChevronDown, Check, Clock, History, ArrowDownAZ, ArrowUpZA, ArrowUpDown
  */
 export function OrderBySelect({ options = [], value, onChange, width = '200px', style = {} }) {
   const [open, setOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState({ top: 0, left: 0, minWidth: 210, maxHeight: 360 });
   const containerRef = useRef(null);
+  const menuRef = useRef(null);
+
+  const updateMenuPosition = useCallback(() => {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const viewportW = window.innerWidth;
+    const viewportH = window.innerHeight;
+    const minWidth = Math.max(210, rect.width);
+    const measuredH = menuRef.current?.offsetHeight || Math.min(options.length * 52 + 16, 360);
+    const measuredW = Math.min(menuRef.current?.offsetWidth || minWidth, viewportW - 24);
+    const spaceBelow = viewportH - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const openUp = spaceBelow < measuredH && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(120, openUp ? rect.top - 18 : viewportH - rect.bottom - 18);
+    const effectiveH = Math.min(measuredH, maxHeight);
+    const top = openUp ? Math.max(12, rect.top - effectiveH - 6) : rect.bottom + 6;
+    const left = Math.max(12, Math.min(rect.left, viewportW - measuredW - 12));
+
+    setMenuPos({ top, left, minWidth, maxHeight });
+  }, [options.length]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateMenuPosition();
+    const rafId = requestAnimationFrame(updateMenuPosition);
+    window.addEventListener('resize', updateMenuPosition);
+    window.addEventListener('scroll', updateMenuPosition, true);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', updateMenuPosition);
+      window.removeEventListener('scroll', updateMenuPosition, true);
+    };
+  }, [open, updateMenuPosition]);
 
   // Close on outside click
   useEffect(() => {
     const handler = (e) => {
-      if (containerRef.current && !containerRef.current.contains(e.target)) {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target) &&
+        (!menuRef.current || !menuRef.current.contains(e.target))
+      ) {
         setOpen(false);
       }
     };
@@ -88,20 +127,23 @@ export function OrderBySelect({ options = [], value, onChange, width = '200px', 
         />
       </button>
 
-      {/* ── Dropdown Card ── */}
-      {open && (
+      {/* ── Dropdown Card (Portaled so parent overflow:hidden never clips it) ── */}
+      {open && createPortal(
         <div
+          ref={menuRef}
           style={{
-            position: 'absolute',
-            top: 'calc(100% + 6px)',
-            left: 0,
-            zIndex: 9999,
+            position: 'fixed',
+            top: `${menuPos.top}px`,
+            left: `${menuPos.left}px`,
+            zIndex: 10050,
             backgroundColor: '#ffffff',
             borderRadius: '14px',
             boxShadow: '0 8px 32px rgba(0,0,0,0.13), 0 2px 8px rgba(0,0,0,0.07)',
-            minWidth: '210px',
-            maxWidth: '92vw',
-            overflow: 'hidden',
+            minWidth: `${menuPos.minWidth}px`,
+            maxWidth: 'calc(100vw - 24px)',
+            maxHeight: `${menuPos.maxHeight}px`,
+            overflowY: 'auto',
+            overflowX: 'hidden',
             animation: 'fadeSlideDown 0.15s ease',
           }}
         >
@@ -166,7 +208,8 @@ export function OrderBySelect({ options = [], value, onChange, width = '200px', 
               </React.Fragment>
             );
           })}
-        </div>
+        </div>,
+        document.body
       )}
 
       <style>{`

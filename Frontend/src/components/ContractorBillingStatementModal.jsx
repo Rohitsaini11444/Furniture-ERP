@@ -1,25 +1,41 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Printer, FileText, Calendar, Building2, AlertTriangle } from 'lucide-react';
+import { X, Printer, FileText, Calendar, Building2, AlertTriangle, Download, FileSpreadsheet } from 'lucide-react';
 import api from '../api/axios';
+
+const fmtMoney = (val) =>
+  `₹ ${Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+const fmtQty = (val) => {
+  const num = Number(val || 0);
+  if (num === 0) return '0';
+  if (Math.abs(num - Math.round(num)) < 1e-6) return String(Math.round(num));
+  return Number(num.toFixed(3)).toString();
+};
+
+const fmtDate = (isoStr) => {
+  if (!isoStr) return '—';
+  const parts = String(isoStr).split('-');
+  return parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : isoStr;
+};
 
 export default function ContractorBillingStatementModal({
   isOpen,
   onClose,
   contractor,
-  initialMonth = 'Jul-26',
+  initialMonth = 'all',
   productionUnits = [],
-  initialUnitId = null
+  initialUnitId = 'auto'
 }) {
-  const [month, setMonth] = useState(initialMonth);
+  const [month, setMonth] = useState(initialMonth || 'all');
   const [units, setUnits] = useState(productionUnits);
-  const [selectedUnit, setSelectedUnit] = useState(initialUnitId || contractor?.production_unit || '');
+  const [selectedUnit, setSelectedUnit] = useState(initialUnitId || contractor?.production_unit || 'auto');
   const [billingData, setBillingData] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [downloading, setDownloading] = useState('');
   const [error, setError] = useState(null);
 
   const printRef = useRef(null);
 
-  // Synchronize unit list from props or fetch if missing
   useEffect(() => {
     if (productionUnits && productionUnits.length > 0) {
       setUnits(productionUnits);
@@ -30,34 +46,28 @@ export default function ContractorBillingStatementModal({
     }
   }, [productionUnits, isOpen]);
 
-  // Synchronize initial selections when modal opens or contractor changes
   useEffect(() => {
     if (isOpen) {
-      setMonth(initialMonth || 'Jul-26');
-      const defaultUnit = initialUnitId || contractor?.production_unit || (units[0]?.id || '');
-      setSelectedUnit(defaultUnit);
+      setMonth(initialMonth || 'all');
+      setSelectedUnit(initialUnitId || contractor?.production_unit || 'auto');
     }
   }, [isOpen, contractor, initialMonth, initialUnitId]);
 
-  // Fetch statement data when contractor, factory unit, or month changes
   useEffect(() => {
-    if (isOpen && contractor && selectedUnit) {
+    if (isOpen && contractor) {
       fetchContractorBill();
-    } else if (isOpen && contractor && !selectedUnit) {
-      setBillingData(null);
-      setError('Please select a Factory Unit to view contractor statement.');
     }
   }, [isOpen, contractor, selectedUnit, month]);
 
   const fetchContractorBill = async () => {
-    if (!contractor || !selectedUnit) return;
+    if (!contractor) return;
     setLoading(true);
     setError(null);
     try {
       const res = await api.get('/store/monthly-contractor-bill/', {
         params: {
           contractor: contractor.id,
-          production_unit: selectedUnit,
+          production_unit: selectedUnit || 'auto',
           month: month || 'all'
         }
       });
@@ -73,6 +83,38 @@ export default function ContractorBillingStatementModal({
 
   if (!isOpen || !contractor) return null;
 
+  const handleExport = async (fmt) => {
+    setDownloading(fmt);
+    try {
+      const res = await api.get('/store/monthly-contractor-bill/', {
+        params: {
+          contractor: contractor.id,
+          production_unit: selectedUnit || 'auto',
+          month: month || 'all',
+          export: fmt
+        },
+        responseType: 'blob'
+      });
+      const disp = res.headers?.['content-disposition'] || '';
+      const match = disp.match(/filename="?([^"]+)"?/i);
+      const nameSlug = (contractor.full_name || contractor.username || 'Contractor').replace(/[^A-Za-z0-9_-]+/g, '_');
+      const filename = match ? match[1] : `Contractor_Bill_${nameSlug}.${fmt}`;
+      const blobUrl = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.setAttribute('download', filename);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(blobUrl);
+    } catch (err) {
+      console.error('Export failed:', err);
+      alert('Failed to download bill file.');
+    } finally {
+      setDownloading('');
+    }
+  };
+
   const handlePrint = () => {
     const printContent = printRef.current;
     if (!printContent) return;
@@ -80,17 +122,14 @@ export default function ContractorBillingStatementModal({
     windowPrint.document.write(`
       <html>
         <head>
-          <title>Store Billing Statement - ${contractor.full_name || contractor.username} - ${billingData?.production_unit?.name || 'Factory'}</title>
+          <title>Store Billing Statement - ${contractor.full_name || contractor.username}</title>
           <style>
             body { font-family: system-ui, sans-serif; padding: 20px; color: #1e293b; }
             h2 { text-align: center; margin-bottom: 4px; }
             h4 { text-align: center; color: #64748b; font-weight: normal; margin-top: 0; }
-            table { width: 100%; border-collapse: collapse; margin-top: 15px; font-size: 13px; }
-            th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; }
+            table { width: 100%; border-collapse: collapse; margin-top: 10px; margin-bottom: 18px; font-size: 12.5px; }
+            th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
             th { background-color: #f1f5f9; }
-            .text-right { text-align: right; }
-            .total-row { font-weight: bold; background-color: #fff7ed; }
-            .badge-charge { color: #c2410c; font-weight: bold; }
           </style>
         </head>
         <body>
@@ -106,15 +145,17 @@ export default function ContractorBillingStatementModal({
     }, 250);
   };
 
-  const totalChargeable = billingData?.total_chargeable_amount ?? billingData?.total_chargeable_amt ?? billingData?.net_payable_amt ?? 0;
+  const totalChargeable = billingData?.total_chargeable_amount ?? billingData?.net_payable_amt ?? 0;
+  const availableMonths = billingData?.available_months || [];
+  const chargeableSummary = billingData?.chargeable_summary || [];
+  const chargeableItems = billingData?.chargeable_items || [];
+  const nonChargeableSummary = billingData?.non_chargeable_summary || [];
+  const monthInputValue = /^\d{4}-\d{2}$/.test(month) ? month : '';
 
   return (
     <div style={{
       position: 'fixed',
-      top: 0,
-      left: 0,
-      right: 0,
-      bottom: 0,
+      inset: 0,
       backgroundColor: 'rgba(15, 23, 42, 0.65)',
       backdropFilter: 'blur(4px)',
       display: 'flex',
@@ -127,7 +168,7 @@ export default function ContractorBillingStatementModal({
         backgroundColor: '#ffffff',
         borderRadius: '16px',
         width: '100%',
-        maxWidth: '860px',
+        maxWidth: '900px',
         maxHeight: '90vh',
         overflowY: 'auto',
         boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
@@ -136,33 +177,26 @@ export default function ContractorBillingStatementModal({
       }}>
         {/* Modal Header */}
         <div style={{
-          padding: '1.25rem 1.5rem',
+          padding: '1.15rem 1.5rem',
           borderBottom: '1px solid #e2e8f0',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: '0.75rem',
+          flexWrap: 'wrap',
           background: 'linear-gradient(to right, #f8fafc, #f1f5f9)',
           borderTopLeftRadius: '16px',
           borderTopRightRadius: '16px'
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <div style={{
-              width: '40px',
-              height: '40px',
-              borderRadius: '10px',
-              backgroundColor: '#8b5a2b',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#ffffff'
-            }}>
-              <FileText size={22} />
+            <div style={{ width: '40px', height: '40px', borderRadius: '10px', backgroundColor: '#8b5a2b', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#ffffff' }}>
+              <FileText size={21} />
             </div>
             <div>
-              <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700, color: '#0f172a' }}>
+              <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#0f172a' }}>
                 Monthly Contractor Store Bill Statement
               </h3>
-              <p style={{ margin: 0, fontSize: '0.85rem', color: '#64748b' }}>
+              <p style={{ margin: 0, fontSize: '0.82rem', color: '#64748b' }}>
                 Contractor: <strong>{contractor.full_name || contractor.username}</strong>
                 {billingData?.production_unit?.name && (
                   <span> &bull; Factory: <strong>{billingData.production_unit.name}</strong></span>
@@ -170,254 +204,244 @@ export default function ContractorBillingStatementModal({
               </p>
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
             <button
-              onClick={handlePrint}
-              disabled={loading || !billingData}
-              style={{
-                padding: '0.5rem 1rem',
-                borderRadius: '8px',
-                border: '1px solid #cbd5e1',
-                backgroundColor: '#ffffff',
-                color: '#1e293b',
-                fontWeight: 600,
-                fontSize: '0.85rem',
-                cursor: loading || !billingData ? 'not-allowed' : 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.4rem',
-                opacity: loading || !billingData ? 0.6 : 1
-              }}
+              type="button"
+              onClick={() => handleExport('pdf')}
+              disabled={loading || !!downloading || !billingData}
+              style={{ padding: '0.45rem 0.85rem', borderRadius: '8px', border: 'none', backgroundColor: '#8b5a2b', color: '#ffffff', fontWeight: 700, fontSize: '0.8rem', cursor: loading || !billingData ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: '5px', opacity: loading || !billingData ? 0.6 : 1 }}
             >
-              <Printer size={16} />
-              <span>Print Statement</span>
+              <Download size={14} /> {downloading === 'pdf' ? 'Generating...' : 'PDF Bill'}
             </button>
             <button
+              type="button"
+              onClick={() => handleExport('xlsx')}
+              disabled={loading || !!downloading || !billingData}
+              style={{ padding: '0.45rem 0.85rem', borderRadius: '8px', border: '1px solid #bbf7d0', backgroundColor: '#f0fdf4', color: '#15803d', fontWeight: 700, fontSize: '0.8rem', cursor: loading || !billingData ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: '5px', opacity: loading || !billingData ? 0.6 : 1 }}
+            >
+              <FileSpreadsheet size={14} /> {downloading === 'xlsx' ? 'Exporting...' : 'Excel'}
+            </button>
+            <button
+              type="button"
+              onClick={handlePrint}
+              disabled={loading || !billingData}
+              style={{ padding: '0.45rem 0.85rem', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#1e293b', fontWeight: 700, fontSize: '0.8rem', cursor: loading || !billingData ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: '5px', opacity: loading || !billingData ? 0.6 : 1 }}
+            >
+              <Printer size={14} /> Print
+            </button>
+            <button
+              type="button"
               onClick={onClose}
-              style={{
-                background: 'none',
-                border: 'none',
-                color: '#94a3b8',
-                cursor: 'pointer',
-                padding: '6px',
-                borderRadius: '8px'
-              }}
+              style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '6px', borderRadius: '8px' }}
             >
               <X size={20} />
             </button>
           </div>
         </div>
 
-        {/* Filter Bar: Billing Month & Factory Unit */}
+        {/* Filter Bar */}
         <div style={{
-          padding: '1rem 1.5rem',
+          padding: '0.85rem 1.5rem',
           backgroundColor: '#f8fafc',
           borderBottom: '1px solid #e2e8f0',
           display: 'flex',
           alignItems: 'center',
-          gap: '1.5rem',
+          gap: '1rem',
           flexWrap: 'wrap'
         }}>
-          {/* Factory Unit Selector */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <label style={{ fontSize: '0.875rem', fontWeight: 600, color: '#334155', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Building2 size={16} color="#8b5a2b" />
-              <span>Factory Unit:</span>
-            </label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+            <Building2 size={15} color="#8b5a2b" />
+            <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#334155' }}>Factory Unit:</span>
             <select
               value={selectedUnit}
               onChange={(e) => setSelectedUnit(e.target.value)}
-              style={{
-                padding: '0.45rem 0.75rem',
-                borderRadius: '6px',
-                border: '1px solid #cbd5e1',
-                fontSize: '0.875rem',
-                fontWeight: 600,
-                backgroundColor: '#ffffff',
-                color: '#0f172a'
-              }}
+              style={{ padding: '0.4rem 0.65rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.82rem', fontWeight: 600, backgroundColor: '#ffffff', color: '#0f172a' }}
             >
-              <option value="">-- Select Factory --</option>
+              <option value="auto">Auto (Contractor&apos;s Unit)</option>
+              <option value="all">All Units Combined</option>
               {units.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name} ({u.unit_code})
-                </option>
+                <option key={u.id} value={u.id}>{u.name} ({u.unit_code})</option>
               ))}
             </select>
           </div>
 
-          {/* Billing Month Input */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <label style={{ fontSize: '0.875rem', fontWeight: 600, color: '#334155', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Calendar size={16} color="#8b5a2b" />
-              <span>Billing Month:</span>
-            </label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+            <Calendar size={15} color="#8b5a2b" />
+            <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#334155' }}>Month:</span>
+            <select
+              value={availableMonths.some(m => m.value === month || m.legacy === month) ? (availableMonths.find(m => m.value === month || m.legacy === month)?.value) : (month === 'all' ? 'all' : 'custom')}
+              onChange={(e) => { if (e.target.value !== 'custom') setMonth(e.target.value); }}
+              style={{ padding: '0.4rem 0.65rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.82rem', fontWeight: 600, backgroundColor: '#ffffff', color: '#0f172a' }}
+            >
+              <option value="all">All Time</option>
+              {availableMonths.map(m => (
+                <option key={m.value} value={m.value}>{m.label} ({m.legacy})</option>
+              ))}
+              {month !== 'all' && !availableMonths.some(m => m.value === month || m.legacy === month) && (
+                <option value="custom">{billingData?.month_label || month}</option>
+              )}
+            </select>
             <input
-              type="text"
-              value={month}
-              onChange={(e) => setMonth(e.target.value)}
-              placeholder="e.g. Jul-26"
-              style={{
-                padding: '0.45rem 0.75rem',
-                borderRadius: '6px',
-                border: '1px solid #cbd5e1',
-                fontSize: '0.875rem',
-                fontWeight: 600,
-                width: '120px'
-              }}
+              type="month"
+              value={monthInputValue}
+              onChange={(e) => { if (e.target.value) setMonth(e.target.value); }}
+              style={{ padding: '0.35rem 0.5rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.8rem', fontWeight: 600 }}
             />
           </div>
-
-          <span style={{ fontSize: '0.8rem', color: '#64748b' }}>
-            Each factory unit has independent contractor billing.
-          </span>
         </div>
 
-        {/* Statement Content Printable Area */}
-        <div style={{ padding: '1.5rem' }} ref={printRef}>
-          <div style={{ textAlign: 'center', marginBottom: '1.5rem', borderBottom: '2px solid #e2e8f0', paddingBottom: '1rem' }}>
-            <h2 style={{ margin: 0, fontSize: '1.4rem', color: '#0f172a', fontWeight: 800 }}>PINKCITY ENTERPRISES</h2>
-            <h4 style={{ margin: '4px 0 0 0', fontSize: '1rem', color: '#64748b', fontWeight: 600 }}>
-              STORE MATERIAL DEDUCTION BILL STATEMENT - {billingData?.month_year?.toUpperCase() || month?.toUpperCase() || 'ALL TIME'}
+        {/* Printable Statement Content */}
+        <div style={{ padding: '1.35rem 1.5rem' }} ref={printRef}>
+          <div style={{ textAlign: 'center', marginBottom: '1.15rem', borderBottom: '2px solid #e2e8f0', paddingBottom: '0.85rem' }}>
+            <h2 style={{ margin: 0, fontSize: '1.35rem', color: '#0f172a', fontWeight: 800 }}>PINKCITY ENTERPRISES</h2>
+            <h4 style={{ margin: '4px 0 0 0', fontSize: '0.95rem', color: '#64748b', fontWeight: 600 }}>
+              STORE MATERIAL DEDUCTION BILL STATEMENT &mdash; {(billingData?.month_label || month || 'ALL TIME').toUpperCase()}
             </h4>
-            <p style={{ margin: '4px 0 0 0', fontSize: '0.88rem', color: '#8b5a2b', fontWeight: 700 }}>
-              Factory Unit: {billingData?.production_unit?.name ? `${billingData.production_unit.name} (${billingData.production_unit.unit_code})` : 'Selected Factory'}
+            <p style={{ margin: '4px 0 0 0', fontSize: '0.84rem', color: '#8b5a2b', fontWeight: 700 }}>
+              Factory Unit: {billingData?.production_unit?.name ? `${billingData.production_unit.name} (${billingData.production_unit.unit_code})` : 'All Units'}
             </p>
           </div>
 
-          {/* Unassigned Issues Warning Banner */}
-          {billingData && billingData.unassigned_issues_count > 0 && (
-            <div style={{
-              backgroundColor: '#fffbeb',
-              border: '1px solid #fef3c7',
-              borderRadius: '8px',
-              padding: '0.75rem 1rem',
-              marginBottom: '1.25rem',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              color: '#b45309',
-              fontSize: '0.85rem'
-            }}>
-              <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+          {billingData && billingData.unassigned_issues_count > 0 && billingData.unit_scope === 'single' && (
+            <div style={{ backgroundColor: '#fffbeb', border: '1px solid #fef3c7', borderRadius: '8px', padding: '0.7rem 1rem', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '8px', color: '#b45309', fontSize: '0.82rem' }}>
+              <AlertTriangle size={16} style={{ flexShrink: 0 }} />
               <span>
-                <strong>Notice:</strong> Found {billingData.unassigned_issues_count} material issue transaction(s) for this contractor without an assigned factory unit. By factory billing policy, these are excluded from this statement until reassigned.
+                Found {billingData.unassigned_issues_count} issue(s) without an assigned Factory Unit. Switch Factory Unit to &quot;All Units Combined&quot; to include them.
               </span>
             </div>
           )}
 
-          {/* Contractor & Deductible Details Card */}
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
-            gap: '1.5rem',
-            marginBottom: '1.5rem',
-            backgroundColor: '#f8fafc',
-            padding: '1rem',
-            borderRadius: '10px',
-            border: '1px solid #e2e8f0'
-          }}>
+          {/* Contractor & Total Card */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '1.25rem', backgroundColor: '#f8fafc', padding: '0.9rem 1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
             <div>
-              <p style={{ margin: 0, fontSize: '0.85rem', color: '#64748b' }}>Contractor Details:</p>
-              <p style={{ margin: '4px 0 0 0', fontSize: '1rem', fontWeight: 700, color: '#0f172a' }}>
-                {contractor.full_name || contractor.username}
-              </p>
-              <p style={{ margin: '2px 0 0 0', fontSize: '0.85rem', color: '#475569' }}>
-                Phone: {contractor.phone || 'N/A'}
-              </p>
-              <p style={{ margin: '2px 0 0 0', fontSize: '0.85rem', color: '#475569' }}>
-                Factory: <strong>{billingData?.production_unit?.name || 'Selected Factory'}</strong>
-              </p>
+              <div style={{ fontSize: '0.78rem', color: '#64748b' }}>Contractor:</div>
+              <div style={{ fontSize: '1rem', fontWeight: 800, color: '#0f172a' }}>{contractor.full_name || contractor.username}</div>
+              <div style={{ fontSize: '0.8rem', color: '#475569' }}>Phone: {contractor.phone || 'N/A'}</div>
             </div>
             <div style={{ textAlign: 'right' }}>
-              <p style={{ margin: 0, fontSize: '0.85rem', color: '#64748b' }}>Net Material Deduction Total:</p>
-              <p style={{ margin: '4px 0 0 0', fontSize: '1.4rem', fontWeight: 800, color: '#c2410c' }}>
-                ₹ {totalChargeable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-              </p>
-              <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
-                (Chargeable issues for {billingData?.production_unit?.name || 'this factory'})
-              </span>
+              <div style={{ fontSize: '0.78rem', color: '#64748b' }}>Net Material Deduction Total:</div>
+              <div style={{ fontSize: '1.35rem', fontWeight: 900, color: '#c2410c' }}>{fmtMoney(totalChargeable)}</div>
+              <div style={{ fontSize: '0.75rem', color: '#64748b' }}>{chargeableItems.length} chargeable issue(s)</div>
             </div>
           </div>
 
           {loading ? (
-            <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b' }}>Loading factory bill statement...</div>
+            <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b' }}>Loading bill statement...</div>
           ) : error ? (
-            <div style={{ padding: '2rem', textAlign: 'center', backgroundColor: '#fef2f2', borderRadius: '8px', color: '#dc2626' }}>
-              {error}
-            </div>
-          ) : billingData && billingData.chargeable_items && billingData.chargeable_items.length > 0 ? (
-            <div>
-              <h4 style={{ margin: '0 0 0.75rem 0', fontSize: '0.95rem', fontWeight: 700, color: '#334155' }}>
-                Chargeable Store Material Issues ({billingData.production_unit?.name}) &mdash; To be deducted from contractor payment
-              </h4>
-              <div style={{ borderRadius: '8px', border: '1px solid #e2e8f0', overflow: 'hidden', marginBottom: '1.5rem' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-                  <thead style={{ backgroundColor: '#fff7ed', borderBottom: '1px solid #fed7aa' }}>
-                    <tr>
-                      <th style={{ padding: '0.65rem 0.75rem', textAlign: 'left', color: '#9a3412' }}>Voucher No</th>
-                      <th style={{ padding: '0.65rem 0.75rem', textAlign: 'left', color: '#9a3412' }}>Date</th>
-                      <th style={{ padding: '0.65rem 0.75rem', textAlign: 'left', color: '#9a3412' }}>Issued To (Worker)</th>
-                      <th style={{ padding: '0.65rem 0.75rem', textAlign: 'left', color: '#9a3412' }}>Store Item</th>
-                      <th style={{ padding: '0.65rem 0.75rem', textAlign: 'right', color: '#9a3412' }}>Qty</th>
-                      <th style={{ padding: '0.65rem 0.75rem', textAlign: 'left', color: '#9a3412' }}>Unit</th>
-                      <th style={{ padding: '0.65rem 0.75rem', textAlign: 'right', color: '#9a3412' }}>Rate (₹)</th>
-                      <th style={{ padding: '0.65rem 0.75rem', textAlign: 'right', color: '#9a3412' }}>Total Amount (₹)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {billingData.chargeable_items.map((item, idx) => (
-                      <tr key={idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '0.65rem 0.75rem', fontWeight: 600 }}>{item.voucher_no}</td>
-                        <td style={{ padding: '0.65rem 0.75rem' }}>{item.issue_date}</td>
-                        <td style={{ padding: '0.65rem 0.75rem' }}>{item.contractor_person_name || 'Self'}</td>
-                        <td style={{ padding: '0.65rem 0.75rem', fontWeight: 600 }}>{item.item_name}</td>
-                        <td style={{ padding: '0.65rem 0.75rem', textAlign: 'right' }}>{parseFloat(item.qty).toFixed(2)}</td>
-                        <td style={{ padding: '0.65rem 0.75rem' }}>{item.unit}</td>
-                        <td style={{ padding: '0.65rem 0.75rem', textAlign: 'right' }}>₹ {parseFloat(item.rate).toFixed(2)}</td>
-                        <td style={{ padding: '0.65rem 0.75rem', textAlign: 'right', fontWeight: 700, color: '#c2410c' }}>
-                          ₹ {parseFloat(item.chargeable_total).toFixed(2)}
-                        </td>
-                      </tr>
-                    ))}
-                    <tr style={{ backgroundColor: '#fff7ed', fontWeight: 800, borderTop: '2px solid #fed7aa' }}>
-                      <td colSpan={7} style={{ padding: '0.75rem', textAlign: 'right', color: '#9a3412', fontSize: '0.95rem' }}>
-                        FACTORY CHARGEABLE ISSUES TOTAL:
-                      </td>
-                      <td style={{ padding: '0.75rem', textAlign: 'right', color: '#c2410c', fontSize: '1rem' }}>
-                        ₹ {totalChargeable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Total Deduction Summary Box */}
-              <div style={{
-                backgroundColor: '#fff7ed',
-                padding: '1rem 1.25rem',
-                borderRadius: '10px',
-                border: '1px solid #fed7aa',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between'
-              }}>
+            <div style={{ padding: '1.5rem', textAlign: 'center', backgroundColor: '#fef2f2', borderRadius: '8px', color: '#dc2626' }}>{error}</div>
+          ) : chargeableItems.length > 0 || nonChargeableSummary.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+              {/* 1. Consolidated Item-wise Summary */}
+              {chargeableSummary.length > 0 && (
                 <div>
-                  <h4 style={{ margin: 0, color: '#9a3412', fontSize: '1.05rem', fontWeight: 800 }}>
-                    TOTAL STORE MATERIAL DEDUCTION
+                  <h4 style={{ margin: '0 0 0.5rem 0', fontSize: '0.9rem', fontWeight: 800, color: '#9a3412' }}>
+                    1. Consolidated Item-wise Total Summary (Chargeable Deduction)
                   </h4>
-                  <span style={{ fontSize: '0.8rem', color: '#c2410c' }}>
-                    (Chargeable material issues for {billingData.production_unit?.name || 'this factory'})
-                  </span>
+                  <div style={{ borderRadius: '8px', border: '1px solid #fed7aa', overflow: 'hidden' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                      <thead style={{ backgroundColor: '#fff7ed', borderBottom: '1px solid #fed7aa' }}>
+                        <tr>
+                          <th style={{ padding: '0.55rem 0.7rem', textAlign: 'left', color: '#9a3412' }}>#</th>
+                          <th style={{ padding: '0.55rem 0.7rem', textAlign: 'left', color: '#9a3412' }}>Item Name</th>
+                          <th style={{ padding: '0.55rem 0.7rem', textAlign: 'center', color: '#9a3412' }}>Unit</th>
+                          <th style={{ padding: '0.55rem 0.7rem', textAlign: 'right', color: '#9a3412' }}>Rate (₹)</th>
+                          <th style={{ padding: '0.55rem 0.7rem', textAlign: 'right', color: '#9a3412' }}>Total Qty</th>
+                          <th style={{ padding: '0.55rem 0.7rem', textAlign: 'right', color: '#9a3412' }}>Total Amount (₹)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {chargeableSummary.map((r, idx) => (
+                          <tr key={idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '0.5rem 0.7rem', color: '#64748b' }}>{idx + 1}</td>
+                            <td style={{ padding: '0.5rem 0.7rem', fontWeight: 700 }}>{r.item_name}</td>
+                            <td style={{ padding: '0.5rem 0.7rem', textAlign: 'center' }}>{r.unit}</td>
+                            <td style={{ padding: '0.5rem 0.7rem', textAlign: 'right' }}>{fmtMoney(r.rate)}</td>
+                            <td style={{ padding: '0.5rem 0.7rem', textAlign: 'right', fontWeight: 700 }}>{fmtQty(r.total_qty)}</td>
+                            <td style={{ padding: '0.5rem 0.7rem', textAlign: 'right', fontWeight: 800, color: '#c2410c' }}>{fmtMoney(r.total_amount)}</td>
+                          </tr>
+                        ))}
+                        <tr style={{ backgroundColor: '#fff7ed', fontWeight: 800, borderTop: '2px solid #fed7aa' }}>
+                          <td colSpan={5} style={{ padding: '0.65rem 0.7rem', textAlign: 'right', color: '#9a3412' }}>TOTAL DEDUCTION:</td>
+                          <td style={{ padding: '0.65rem 0.7rem', textAlign: 'right', color: '#c2410c', fontSize: '0.95rem' }}>{fmtMoney(totalChargeable)}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-                <div style={{ fontSize: '1.5rem', fontWeight: 900, color: '#c2410c' }}>
-                  ₹ {totalChargeable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+              )}
+
+              {/* 2. Date-wise Issue Breakdown */}
+              {chargeableItems.length > 0 && (
+                <div>
+                  <h4 style={{ margin: '0 0 0.5rem 0', fontSize: '0.9rem', fontWeight: 800, color: '#334155' }}>
+                    2. Date-wise Issue Breakdown (Chargeable)
+                  </h4>
+                  <div style={{ borderRadius: '8px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                      <thead style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                        <tr>
+                          <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left', color: '#334155' }}>Date</th>
+                          <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left', color: '#334155' }}>Voucher</th>
+                          <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left', color: '#334155' }}>Worker</th>
+                          <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left', color: '#334155' }}>Store Item</th>
+                          <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right', color: '#334155' }}>Qty</th>
+                          <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right', color: '#334155' }}>Rate (₹)</th>
+                          <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right', color: '#334155' }}>Amount (₹)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {chargeableItems.map((item, idx) => (
+                          <tr key={idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '0.5rem 0.65rem', fontWeight: 600 }}>{fmtDate(item.issue_date)}</td>
+                            <td style={{ padding: '0.5rem 0.65rem', color: '#475569' }}>{item.voucher_no}</td>
+                            <td style={{ padding: '0.5rem 0.65rem' }}>{item.contractor_person_name || 'Self'}</td>
+                            <td style={{ padding: '0.5rem 0.65rem', fontWeight: 600 }}>{item.item_name}</td>
+                            <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>{fmtQty(item.qty)} {item.unit}</td>
+                            <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>{fmtMoney(item.rate)}</td>
+                            <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right', fontWeight: 700, color: '#c2410c' }}>{fmtMoney(item.chargeable_total)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {/* 3. Non-Chargeable Reference Section */}
+              {nonChargeableSummary.length > 0 && (
+                <div>
+                  <h4 style={{ margin: '0 0 0.5rem 0', fontSize: '0.88rem', fontWeight: 800, color: '#15803d' }}>
+                    3. Non-Chargeable Material Reference (₹0.00 Deducted)
+                  </h4>
+                  <div style={{ borderRadius: '8px', border: '1px solid #bbf7d0', overflow: 'hidden' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                      <thead style={{ backgroundColor: '#f0fdf4', borderBottom: '1px solid #bbf7d0' }}>
+                        <tr>
+                          <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left', color: '#15803d' }}>Item Name</th>
+                          <th style={{ padding: '0.5rem 0.65rem', textAlign: 'center', color: '#15803d' }}>Unit</th>
+                          <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right', color: '#15803d' }}>Total Qty</th>
+                          <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right', color: '#15803d' }}>Deduction</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {nonChargeableSummary.map((r, idx) => (
+                          <tr key={idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '0.5rem 0.65rem', fontWeight: 600 }}>{r.item_name}</td>
+                            <td style={{ padding: '0.5rem 0.65rem', textAlign: 'center' }}>{r.unit}</td>
+                            <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right', fontWeight: 700 }}>{fmtQty(r.total_qty)}</td>
+                            <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right', color: '#16a34a', fontWeight: 700 }}>₹0.00 (Free)</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div style={{ padding: '2rem', textAlign: 'center', backgroundColor: '#f8fafc', borderRadius: '8px', color: '#94a3b8' }}>
-              No chargeable store issues found for this contractor at {billingData?.production_unit?.name || 'the selected factory'} in {month || 'the selected period'}.
+              No store issues found for this contractor in {billingData?.month_label || month || 'the selected period'}.
             </div>
           )}
         </div>
@@ -425,4 +449,3 @@ export default function ContractorBillingStatementModal({
     </div>
   );
 }
-

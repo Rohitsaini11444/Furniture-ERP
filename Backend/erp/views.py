@@ -71,6 +71,12 @@ from .presentation_generator import (
     find_image_path, generate_brand_pptx_presentation,
     generate_pptx_presentation, generate_vendor_inspection_pptx
 )
+from .store_billing import (
+    aggregate_item_totals, build_billing_overview, build_matrix_report_data,
+    filter_issues_by_month, generate_individual_bill_excel, generate_individual_bill_pdf,
+    generate_matrix_bill_excel, generate_matrix_bill_pdf, get_available_billing_months,
+    resolve_contractor_unit,
+)
 from .serializers import (
     BuyerDropdownSerializer, BuyerMasterFinishingImageSerializer,
     BuyerMasterListSerializer, BuyerMasterSerializer, BuyerPIItemSerializer,
@@ -6713,8 +6719,14 @@ class StoreDailyIssueViewSet(viewsets.ModelViewSet):
             return Response({'row_errors': row_errors}, status=status.HTTP_400_BAD_REQUEST)
 
         if not voucher_prefix:
-            ts = int(timezone.now().timestamp() % 100000)
-            voucher_prefix = f"VCH-{timezone.now().year}-{ts}"
+            year = timezone.now().year
+            for _ in range(10):
+                candidate = f"VCH-{year}-{random.randint(1000, 9999)}"
+                if not StoreDailyIssue.objects.filter(voucher_no__startswith=candidate).exists():
+                    voucher_prefix = candidate
+                    break
+            else:
+                voucher_prefix = f"VCH-{year}-{uuid.uuid4().hex[:6].upper()}"
 
         created_issues = []
         low_stock_items = []
@@ -7244,58 +7256,67 @@ class StoreStockSummaryView(APIView):
 
 class MonthlyContractorBillingView(APIView):
     """
-    GET /api/store/monthly-contractor-bill/?contractor=<id>&production_unit=<unit_id>&month=Jul-26
-    Generates monthly store billing summary for a specific contractor at a specific factory unit:
-    - Factory-specific: Strictly isolates chargeable issues to the requested production_unit.
-    - Month-specific: Requires explicit month parameter (or 'all' for an intentional all-time statement).
-    - Decimal precision: Uses Decimal arithmetic for all currency calculations.
-    - Zero returns deduction: Per confirmed business policy, contractors do not return materials.
-    - Unassigned issue detection: Detects and reports unassigned issues (production_unit is null)
-      without silently mixing them into the factory bill.
+    GET /api/store/monthly-contractor-bill/?contractor=<id>&production_unit=<unit_id|auto|all>&month=Nov-26
+    Generates monthly store billing summary for a specific contractor:
+    - Strict factory isolation when explicit production_unit is supplied.
+    - Supports production_unit=auto (or auto_unit=1) to resolve contractor's unit automatically.
+    - Returns both chronological date-wise rows and item-wise consolidated totals.
+    - Supports ?export=pdf and ?export=xlsx downloads.
     """
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         contractor_id = request.query_params.get('contractor')
         production_unit_id = request.query_params.get('production_unit')
+        auto_unit = str(request.query_params.get('auto_unit', '')).strip().lower() in ('1', 'true', 'yes')
         month = request.query_params.get('month')
+        export_fmt = (request.query_params.get('export') or '').strip().lower()
 
         if not contractor_id:
             return Response({'error': 'contractor parameter is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
         if not production_unit_id:
-            return Response({'error': 'production_unit parameter is required. Contractor billing is factory-specific.'}, status=status.HTTP_400_BAD_REQUEST)
+            if auto_unit:
+                production_unit_id = 'auto'
+            else:
+                return Response({'error': 'production_unit parameter is required. Contractor billing is factory-specific.'}, status=status.HTTP_400_BAD_REQUEST)
 
         if not month or not str(month).strip():
-            return Response({'error': 'month parameter is required (e.g. "Jul-26", or "all" for all-time statement).'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': 'month parameter is required (e.g. "Jul-26", "2026-11", or "all" for all-time statement).'}, status=status.HTTP_400_BAD_REQUEST)
 
         month_str = str(month).strip()
 
         try:
-            contractor = User.objects.get(id=contractor_id)
+            contractor = User.objects.select_related('production_unit').get(id=contractor_id)
         except (User.DoesNotExist, ValueError):
             return Response({'error': 'Contractor not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-        try:
-            production_unit = ProductionUnit.objects.get(id=production_unit_id)
-        except (ProductionUnit.DoesNotExist, ValueError):
-            return Response({'error': 'Production unit not found.'}, status=status.HTTP_404_NOT_FOUND)
+        base_qs = StoreDailyIssue.objects.select_related('item', 'contractor', 'production_unit').filter(contractor=contractor)
+        base_qs, legacy_month, month_label = filter_issues_by_month(base_qs, month_str)
 
-        base_qs = StoreDailyIssue.objects.filter(contractor=contractor)
-        if month_str.lower() not in ('all', 'all time', 'all-time'):
-            base_qs = base_qs.filter(month_year__icontains=month_str)
+        production_unit, strict_unit_filter, unit_err = resolve_contractor_unit(contractor, base_qs, production_unit_id)
+        if unit_err:
+            err_body, err_code = unit_err
+            return Response(err_body, status=err_code)
 
         # Detect unassigned issues for this contractor/month so users can audit them
         unassigned_issues_count = base_qs.filter(production_unit__isnull=True).count()
 
-        # Strict factory unit filter - do not silently mix issues across factories or unassigned issues
-        factory_qs = base_qs.filter(production_unit=production_unit)
+        if strict_unit_filter and production_unit:
+            factory_qs = base_qs.filter(production_unit=production_unit)
+            unit_scope = 'single'
+        else:
+            factory_qs = base_qs
+            unit_scope = 'all'
 
-        chargeable_qs = factory_qs.filter(status=StoreItemStatus.CHARGE)
-        non_chargeable_qs = factory_qs.filter(status=StoreItemStatus.NON_CHARGE)
+        chargeable_qs = list(factory_qs.filter(status=StoreItemStatus.CHARGE).order_by('issue_date', 'created_at'))
+        non_chargeable_qs = list(factory_qs.filter(status=StoreItemStatus.NON_CHARGE).order_by('issue_date', 'created_at'))
 
         chargeable_items = StoreDailyIssueSerializer(chargeable_qs, many=True).data
         non_chargeable_items = StoreDailyIssueSerializer(non_chargeable_qs, many=True).data
+
+        chargeable_summary = aggregate_item_totals(chargeable_qs, is_chargeable=True)
+        non_chargeable_summary = aggregate_item_totals(non_chargeable_qs, is_chargeable=False)
 
         # Decimal precision arithmetic
         total_chargeable_dec = sum(
@@ -7306,11 +7327,13 @@ class MonthlyContractorBillingView(APIView):
             (Decimal(str(item.get('non_chargeable_total') or '0.00')) for item in non_chargeable_items),
             Decimal('0.00')
         )
+        total_chargeable_qty = sum((Decimal(str(r.get('total_qty') or '0')) for r in chargeable_summary), Decimal('0.000'))
+        total_non_chargeable_qty = sum((Decimal(str(r.get('total_qty') or '0')) for r in non_chargeable_summary), Decimal('0.000'))
         net_payable_dec = total_chargeable_dec
 
-        month_display = 'All Time' if month_str.lower() in ('all', 'all time', 'all-time') else month_str
+        month_display = 'All Time' if legacy_month == 'all' else month_str
 
-        return Response({
+        payload = {
             'contractor': {
                 'id': str(contractor.id),
                 'username': contractor.username,
@@ -7321,10 +7344,15 @@ class MonthlyContractorBillingView(APIView):
                 'id': str(production_unit.id),
                 'name': production_unit.name,
                 'unit_code': production_unit.unit_code,
-            },
+            } if production_unit else None,
+            'unit_scope': unit_scope,
             'month_year': month_display,
+            'month_label': month_label,
+            'available_months': get_available_billing_months(),
             'chargeable_items': chargeable_items,
             'non_chargeable_items': non_chargeable_items,
+            'chargeable_summary': chargeable_summary,
+            'non_chargeable_summary': non_chargeable_summary,
             # Canonical and aliased fields to maintain complete compatibility
             'total_chargeable_amount': float(total_chargeable_dec),
             'total_chargeable_amt': float(total_chargeable_dec),
@@ -7332,6 +7360,8 @@ class MonthlyContractorBillingView(APIView):
             'net_payable_amount': float(net_payable_dec),
             'total_non_chargeable_amount': float(total_non_chargeable_dec),
             'total_non_chargeable_amt': float(total_non_chargeable_dec),
+            'total_chargeable_qty': float(total_chargeable_qty),
+            'total_non_chargeable_qty': float(total_non_chargeable_qty),
             'total_returned_amt': 0.0,
             'total_returned_amount': 0.0,
             'returned_items': [],
@@ -7339,7 +7369,100 @@ class MonthlyContractorBillingView(APIView):
             'chargeable_entries_count': len(chargeable_items),
             'non_chargeable_entries_count': len(non_chargeable_items),
             'unassigned_issues_count': unassigned_issues_count,
-        })
+        }
+
+        safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', payload['contractor']['full_name']).strip('_') or 'Contractor'
+        safe_month = re.sub(r'[^A-Za-z0-9_-]+', '_', month_label).strip('_') or 'Statement'
+
+        if export_fmt == 'pdf':
+            pdf_bytes = generate_individual_bill_pdf(payload)
+            resp = HttpResponse(pdf_bytes, content_type='application/pdf')
+            resp['Content-Disposition'] = f'attachment; filename="Contractor_Bill_{safe_name}_{safe_month}.pdf"'
+            resp['Access-Control-Expose-Headers'] = 'Content-Disposition'
+            return resp
+
+        if export_fmt in ('xlsx', 'excel'):
+            xlsx_bytes = generate_individual_bill_excel(payload)
+            resp = HttpResponse(xlsx_bytes, content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+            resp['Content-Disposition'] = f'attachment; filename="Contractor_Bill_{safe_name}_{safe_month}.xlsx"'
+            resp['Access-Control-Expose-Headers'] = 'Content-Disposition'
+            return resp
+
+        return Response(payload)
+
+
+class StoreBillingOverviewView(APIView):
+    """
+    GET /api/store/billing-overview/?month=2026-11&production_unit=...&search=...
+    Returns monthly contractor directory, available months, and summary totals.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        months = get_available_billing_months()
+        month_param = request.query_params.get('month')
+        if not month_param:
+            month_param = months[0]['value'] if months else 'all'
+
+        unit_param = request.query_params.get('production_unit')
+        search = request.query_params.get('search')
+        data = build_billing_overview(
+            month_raw=month_param,
+            production_unit_id=unit_param,
+            search=search,
+        )
+        return Response(data)
+
+
+class ContractorMonthlyMatrixView(APIView):
+    """
+    GET /api/store/contractor-bill-matrix/?month=2026-11&contractor_ids=1,2&export=pdf|xlsx
+    Generates multi-contractor side-by-side matrix (Items x Contractors Qty | Amount).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        month_param = request.query_params.get('month')
+        if not month_param:
+            months = get_available_billing_months()
+            month_param = months[0]['value'] if months else 'all'
+
+        raw_ids = request.query_params.getlist('contractor_ids')
+        contractor_ids = []
+        for entry in raw_ids:
+            for part in str(entry).split(','):
+                p = part.strip()
+                if p:
+                    contractor_ids.append(p)
+
+        unit_param = request.query_params.get('production_unit')
+        include_nc = str(request.query_params.get('include_non_chargeable', '')).strip().lower() in ('1', 'true', 'yes')
+        export_fmt = (request.query_params.get('export') or '').strip().lower()
+
+        matrix_data = build_matrix_report_data(
+            month_raw=month_param,
+            contractor_ids=contractor_ids or None,
+            production_unit_id=unit_param,
+            include_non_chargeable=include_nc,
+        )
+
+        safe_month = re.sub(r'[^A-Za-z0-9_-]+', '_', matrix_data['month_label']).strip('_') or 'Matrix'
+
+        if export_fmt == 'pdf':
+            pdf_bytes = generate_matrix_bill_pdf(matrix_data)
+            resp = HttpResponse(pdf_bytes, content_type='application/pdf')
+            resp['Content-Disposition'] = f'attachment; filename="Contractor_Billing_Matrix_{safe_month}.pdf"'
+            resp['Access-Control-Expose-Headers'] = 'Content-Disposition'
+            return resp
+
+        if export_fmt in ('xlsx', 'excel'):
+            xlsx_bytes = generate_matrix_bill_excel(matrix_data)
+            resp = HttpResponse(xlsx_bytes, content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+            resp['Content-Disposition'] = f'attachment; filename="Contractor_Billing_Matrix_{safe_month}.xlsx"'
+            resp['Access-Control-Expose-Headers'] = 'Content-Disposition'
+            return resp
+
+        return Response(matrix_data)
 
 
 class DatabaseRelationshipsPDFView(APIView):
@@ -7459,7 +7582,7 @@ class HealthCheckView(APIView):
 
 
 class StoreExportTemplateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdmin]
 
     def get(self, request):
         template_type = request.query_params.get('type', 'unified_master')
@@ -7682,7 +7805,7 @@ class StoreExportTemplateView(APIView):
 
 
 class StoreExcelImportView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdmin]
 
     # ── Helpers for Sanitization & Matching ──
     @staticmethod

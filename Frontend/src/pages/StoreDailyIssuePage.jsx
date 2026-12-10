@@ -55,7 +55,6 @@ export default function StoreDailyIssuePage() {
   const [unitNotice, setUnitNotice] = useState(null);
 
   const [formData, setFormData] = useState({
-    voucher_no: `VCH-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
     issue_date: initialIssueDate,
     month_year: getMonthYearFromDate(initialIssueDate),
     contractor: '',
@@ -99,7 +98,7 @@ export default function StoreDailyIssuePage() {
   } = useUnsavedChanges({
     formType: 'store_issue',
     formLabel: 'Daily Issue',
-    getFormTitle: (data) => `Daily Issue - Vch ${data?.voucher_no || 'New'} (${data?.items?.length || 1} items)`,
+    getFormTitle: (data) => `Daily Issue - ${data?.issue_date || 'New'} (${data?.items?.length || 1} items)`,
     getFormData: () => formData,
     targetPath: '/store-management/daily-issue',
     onSaveForm: async () => {
@@ -118,7 +117,6 @@ export default function StoreDailyIssuePage() {
       const d = location.state.draftData;
       if (!d.items || !Array.isArray(d.items) || d.items.length === 0) {
         setFormData({
-          voucher_no: d.voucher_no || `VCH-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
           issue_date: d.issue_date || initialIssueDate,
           month_year: d.month_year || getMonthYearFromDate(d.issue_date || initialIssueDate),
           contractor: d.contractor || '',
@@ -505,7 +503,6 @@ export default function StoreDailyIssuePage() {
     const contractorLabel = formData.contractor_person_name || selectedContractorObj?.full_name || selectedContractorObj?.username || 'Contractor';
 
     const payload = {
-      voucher_no: formData.voucher_no,
       issue_date: formData.issue_date,
       month_year: formData.month_year,
       contractor: formData.contractor,
@@ -700,30 +697,6 @@ export default function StoreDailyIssuePage() {
               </div>
 
               <div className="issue-header-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
-                {/* Voucher No */}
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '5px' }}>
-                    Voucher No / Base Ref
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.voucher_no}
-                    onChange={(e) => handleHeaderFieldChange('voucher_no', e.target.value)}
-                    placeholder="e.g. VCH-2026-1024"
-                    style={{
-                      width: '100%',
-                      padding: '0.55rem 0.75rem',
-                      borderRadius: '8px',
-                      border: '1px solid #cbd5e1',
-                      fontSize: '0.85rem',
-                      fontWeight: 700,
-                      color: '#0f172a',
-                      backgroundColor: '#f8fafc',
-                      boxSizing: 'border-box'
-                    }}
-                  />
-                </div>
-
                 {/* Issue Date */}
                 <div>
                   <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: formErrors.issue_date ? '#dc2626' : '#334155', marginBottom: '5px' }}>

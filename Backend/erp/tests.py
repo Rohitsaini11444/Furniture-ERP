@@ -1216,6 +1216,276 @@ class FinishRenameSyncTests(APITestCase):
         self.assertEqual(self.bm_linked.wood_finish, 'Washed Walnut')
 
 
+class StoreManagementEnhancementsTests(APITestCase):
+    """
+    Verify Store Management enhancements:
+    1. Store Excel Importer and template download are restricted to Admin role only.
+    2. Daily Issue bulk-issue succeeds when voucher_no is omitted and auto-generates unique refs.
+    """
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='store_admin_test',
+            password='testpassword123',
+            role=RoleChoices.ADMIN,
+        )
+        self.store_manager = User.objects.create_user(
+            username='store_mgr_test',
+            password='testpassword123',
+            role=RoleChoices.STORE_MANAGER,
+        )
+        self.supervisor = User.objects.create_user(
+            username='store_sup_test',
+            password='testpassword123',
+            role=RoleChoices.SUPERVISOR,
+        )
+        self.unit = ProductionUnit.objects.create(name='Unit 1', unit_code='U1')
+        self.contractor = User.objects.create_user(
+            username='store_contr_test',
+            first_name='Rohit',
+            role=RoleChoices.CONTRACTOR,
+            production_unit=self.unit,
+        )
+        self.cat = StoreItemCategory.objects.create(name='Consumables', code='CNS')
+        self.item = StoreItem.objects.create(
+            item_code='IT-DHOTI-01',
+            item_name='White Dhoti',
+            category=self.cat,
+            unit='pcs',
+            base_rate=Decimal('28.00'),
+            current_rate=Decimal('28.00'),
+        )
+        self.supplier = Supplier.objects.create(name='Textile Mart')
+        StoreMaterialIn.objects.create(
+            voucher_no='INW-TEST-001',
+            inward_date='2026-12-01',
+            supplier=self.supplier,
+            item=self.item,
+            qty=Decimal('100.000'),
+            unit='pcs',
+            bill_rate=Decimal('28.00'),
+            total_amount=Decimal('2800.00'),
+            production_unit=self.unit,
+            received_by=self.admin,
+        )
+
+    def test_store_excel_importer_restricted_to_admin(self):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = 'Store Item Master'
+        ws.append(['Item Code', 'Item Name', 'Unit', 'Rate', 'status'])
+        ws.append(['IT-NEW-01', 'New Test Item', 'pcs', 10.00, 'charge'])
+        buf = io.BytesIO()
+        wb.save(buf)
+
+        for non_admin in (self.store_manager, self.supervisor, self.contractor):
+            self.client.force_authenticate(user=non_admin)
+            tmpl_res = self.client.get(reverse('store-export-template'), {'type': 'unified_master'})
+            self.assertEqual(tmpl_res.status_code, status.HTTP_403_FORBIDDEN)
+
+            excel_file = SimpleUploadedFile(
+                'items.xlsx',
+                buf.getvalue(),
+                content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            )
+            imp_res = self.client.post(
+                reverse('store-import-excel'),
+                {'file': excel_file, 'import_type': 'items'},
+                format='multipart',
+            )
+            self.assertEqual(imp_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(user=self.admin)
+        admin_tmpl_res = self.client.get(reverse('store-export-template'), {'type': 'unified_master'})
+        self.assertEqual(admin_tmpl_res.status_code, status.HTTP_200_OK)
+
+    def test_daily_issue_bulk_issue_succeeds_without_voucher_no(self):
+        self.client.force_authenticate(user=self.store_manager)
+        url = reverse('store-daily-issue-bulk-issue')
+        payload = {
+            'issue_date': '2026-12-10',
+            'month_year': 'Dec-26',
+            'contractor': str(self.contractor.id),
+            'production_unit': str(self.unit.id),
+            'items': [
+                {'item': str(self.item.id), 'qty': 5, 'unit': 'pcs', 'rate': 28, 'status': 'charge'},
+                {'item': str(self.item.id), 'qty': 3, 'unit': 'pcs', 'rate': 28, 'status': 'charge'},
+            ],
+        }
+        res = self.client.post(url, payload, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(res.data['voucher_no'].startswith('VCH-'))
+        self.assertEqual(res.data['total_items'], 2)
+        issues = StoreDailyIssue.objects.all()
+        self.assertEqual(issues.count(), 2)
+        self.assertEqual(len({i.voucher_no for i in issues}), 2)
+
+    def test_contractor_monthly_summary_matrix_and_exports(self):
+        """
+        Verify:
+        1. Date-wise entries + consolidated item-wise totals (e.g. Fevicol 5+10=15, Bolt 10+10=20).
+        2. Non-chargeable items appear in separate ₹0 reference summary without inflating deduction.
+        3. Multi-contractor monthly matrix totals and PDF/Excel export endpoints return valid files.
+        """
+        ram = User.objects.create_user(
+            username='ram_contractor',
+            first_name='Ram',
+            role=RoleChoices.CONTRACTOR,
+            production_unit=self.unit,
+        )
+        goutam = User.objects.create_user(
+            username='goutam_11no',
+            first_name='Goutam(11.NO)',
+            role=RoleChoices.CONTRACTOR,
+            production_unit=self.unit,
+        )
+        fevicol = StoreItem.objects.create(
+            item_code='IT-FEV-01',
+            item_name='Fevicol',
+            category=self.cat,
+            unit='ltr',
+            base_rate=Decimal('200.00'),
+            current_rate=Decimal('200.00'),
+        )
+        bolt = StoreItem.objects.create(
+            item_code='IT-BLT-01',
+            item_name='Bolt',
+            category=self.cat,
+            unit='pcs',
+            base_rate=Decimal('10.00'),
+            current_rate=Decimal('10.00'),
+        )
+        free_pad = StoreItem.objects.create(
+            item_code='IT-PAD-01',
+            item_name='Sander Pad',
+            category=self.cat,
+            unit='pcs',
+            base_rate=Decimal('250.00'),
+            current_rate=Decimal('250.00'),
+            default_status=StoreItemStatus.NON_CHARGE,
+        )
+
+        # Ram purchases in Nov-26 across 4 date-wise entries + 1 non-chargeable entry
+        StoreDailyIssue.objects.create(
+            voucher_no='VCH-RAM-1', issue_date='2026-11-05', month_year='Nov-26',
+            contractor=ram, item=fevicol, qty=Decimal('5'), unit='ltr', rate=Decimal('200.00'),
+            status=StoreItemStatus.CHARGE, production_unit=self.unit, issued_by=self.admin,
+        )
+        StoreDailyIssue.objects.create(
+            voucher_no='VCH-RAM-2', issue_date='2026-11-08', month_year='Nov-26',
+            contractor=ram, item=bolt, qty=Decimal('10'), unit='pcs', rate=Decimal('10.00'),
+            status=StoreItemStatus.CHARGE, production_unit=self.unit, issued_by=self.admin,
+        )
+        StoreDailyIssue.objects.create(
+            voucher_no='VCH-RAM-3', issue_date='2026-11-09', month_year='Nov-26',
+            contractor=ram, item=fevicol, qty=Decimal('10'), unit='ltr', rate=Decimal('200.00'),
+            status=StoreItemStatus.CHARGE, production_unit=self.unit, issued_by=self.admin,
+        )
+        StoreDailyIssue.objects.create(
+            voucher_no='VCH-RAM-4', issue_date='2026-11-10', month_year='Nov-26',
+            contractor=ram, item=bolt, qty=Decimal('10'), unit='pcs', rate=Decimal('10.00'),
+            status=StoreItemStatus.CHARGE, production_unit=self.unit, issued_by=self.admin,
+        )
+        StoreDailyIssue.objects.create(
+            voucher_no='VCH-RAM-5', issue_date='2026-11-11', month_year='Nov-26',
+            contractor=ram, item=free_pad, qty=Decimal('2'), unit='pcs', rate=Decimal('250.00'),
+            status=StoreItemStatus.NON_CHARGE, production_unit=self.unit, issued_by=self.admin,
+        )
+        # Goutam purchase in Nov-26
+        StoreDailyIssue.objects.create(
+            voucher_no='VCH-GTM-1', issue_date='2026-11-06', month_year='Nov-26',
+            contractor=goutam, item=fevicol, qty=Decimal('3'), unit='ltr', rate=Decimal('200.00'),
+            status=StoreItemStatus.CHARGE, production_unit=self.unit, issued_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.store_manager)
+
+        # 1. Billing Overview
+        ov_res = self.client.get(reverse('store-billing-overview'), {'month': '2026-11'})
+        self.assertEqual(ov_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(ov_res.data['summary']['active_contractors_count'], 2)
+        self.assertEqual(ov_res.data['summary']['total_chargeable_amount'], 3800.0)
+
+        # 2. Individual Bill with auto_unit=1 & consolidated summary + date-wise entries
+        bill_res = self.client.get(reverse('store-contractor-bill'), {
+            'contractor': str(ram.id),
+            'auto_unit': '1',
+            'month': '2026-11',
+        })
+        self.assertEqual(bill_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(bill_res.data['total_chargeable_amount'], 3200.0)
+        self.assertEqual(len(bill_res.data['chargeable_items']), 4)
+        self.assertEqual(len(bill_res.data['chargeable_summary']), 2)
+        summary_by_name = {r['item_name']: r for r in bill_res.data['chargeable_summary']}
+        self.assertEqual(summary_by_name['Fevicol']['total_qty'], 15.0)
+        self.assertEqual(summary_by_name['Fevicol']['total_amount'], 3000.0)
+        self.assertEqual(summary_by_name['Bolt']['total_qty'], 20.0)
+        self.assertEqual(summary_by_name['Bolt']['total_amount'], 200.0)
+        self.assertEqual(len(bill_res.data['non_chargeable_summary']), 1)
+        self.assertEqual(bill_res.data['non_chargeable_summary'][0]['item_name'], 'Sander Pad')
+
+        # Individual PDF & Excel export
+        ind_pdf = self.client.get(reverse('store-contractor-bill'), {
+            'contractor': str(ram.id), 'auto_unit': '1', 'month': '2026-11', 'export': 'pdf',
+        })
+        self.assertEqual(ind_pdf.status_code, status.HTTP_200_OK)
+        self.assertEqual(ind_pdf['Content-Type'], 'application/pdf')
+        self.assertTrue(ind_pdf.content.startswith(b'%PDF'))
+
+        # Inspect generated ReportLab flowables directly to verify PDF sections & 0.00 non-chargeable row
+        from unittest.mock import patch
+        from reportlab.platypus import Paragraph, Table
+        from erp.store_billing import generate_individual_bill_pdf
+        captured_elements = []
+        with patch('reportlab.platypus.SimpleDocTemplate.build', lambda self_doc, elems: captured_elements.extend(elems)):
+            generate_individual_bill_pdf(bill_res.data)
+
+        extracted_texts = []
+        for el in captured_elements:
+            if isinstance(el, Paragraph):
+                extracted_texts.append(el.text)
+            elif isinstance(el, Table):
+                for row in el._cellvalues:
+                    for cell in row:
+                        extracted_texts.append(cell.text if isinstance(cell, Paragraph) else str(cell))
+        pdf_joined = "\n".join(extracted_texts)
+        self.assertIn('Detailed Date-wise Issue Breakdown', pdf_joined)
+        self.assertIn('Sander Pad', pdf_joined)
+        self.assertIn('Non-Charge', pdf_joined)
+        self.assertIn('0.00', pdf_joined)
+        self.assertNotIn('Consolidated Item-wise Total Summary', pdf_joined)
+
+        ind_xlsx = self.client.get(reverse('store-contractor-bill'), {
+            'contractor': str(ram.id), 'auto_unit': '1', 'month': '2026-11', 'export': 'xlsx',
+        })
+        self.assertEqual(ind_xlsx.status_code, status.HTTP_200_OK)
+        wb_ind = openpyxl.load_workbook(io.BytesIO(ind_xlsx.content))
+        self.assertIn('Contractor Bill', wb_ind.sheetnames)
+        ws_ind = wb_ind['Contractor Bill']
+        self.assertGreaterEqual(ws_ind.column_dimensions['I'].width, 22)
+        self.assertGreaterEqual(ws_ind.column_dimensions['C'].width, 18)
+
+        # 3. Multi-Contractor Matrix & PDF/Excel exports
+        mat_res = self.client.get(reverse('store-contractor-bill-matrix'), {'month': '2026-11'})
+        self.assertEqual(mat_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(mat_res.data['grand_total'], 3800.0)
+        totals_by_name = {c['name']: c['total_amount'] for c in mat_res.data['contractors']}
+        self.assertEqual(totals_by_name['Ram'], 3200.0)
+        self.assertEqual(totals_by_name['Goutam(11.NO)'], 600.0)
+
+        mat_pdf = self.client.get(reverse('store-contractor-bill-matrix'), {'month': '2026-11', 'export': 'pdf'})
+        self.assertEqual(mat_pdf.status_code, status.HTTP_200_OK)
+        self.assertEqual(mat_pdf['Content-Type'], 'application/pdf')
+        self.assertTrue(mat_pdf.content.startswith(b'%PDF'))
+
+        mat_xlsx = self.client.get(reverse('store-contractor-bill-matrix'), {'month': '2026-11', 'export': 'xlsx'})
+        self.assertEqual(mat_xlsx.status_code, status.HTTP_200_OK)
+        wb_mat = openpyxl.load_workbook(io.BytesIO(mat_xlsx.content))
+        self.assertIn('Contractor Bill Matrix', wb_mat.sheetnames)
+
+
+
+
 
 
 

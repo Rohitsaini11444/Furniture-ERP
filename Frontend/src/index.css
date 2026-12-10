@@ -5272,6 +5272,11 @@ select.filter-input {
   transform: translateY(0);
 }
 
+.store-hub-outline-btn:not(.is-active):hover {
+  background-color: rgba(154, 52, 18, 0.09) !important;
+  box-shadow: 0 3px 10px rgba(154, 52, 18, 0.14) !important;
+}
+
 .stock-search-input-wrap {
   transition: border-color 180ms ease, box-shadow 180ms ease;
 }
@@ -5341,13 +5346,33 @@ select.filter-input {
   align-items: center;
   gap: 0.35rem;
   background-color: #ffffff;
-  padding: 0.25rem 0.35rem;
+  padding: 0.25rem 0.35rem 0.45rem 0.35rem;
   border-radius: 10px;
   border: 1px solid #e2e8f0;
   margin-bottom: 0.75rem;
   overflow-x: auto;
-  scrollbar-width: none;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 #f8fafc;
   scroll-behavior: smooth;
+}
+
+.store-module-nav-container::-webkit-scrollbar {
+  height: 6px;
+}
+
+.store-module-nav-container::-webkit-scrollbar-track {
+  background: #f8fafc;
+  border-radius: 999px;
+}
+
+.store-module-nav-container::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+
+.store-module-nav-container::-webkit-scrollbar-thumb:hover {
+  background: #8b5a2b;
 }
 
 .store-nav-sliding-indicator {
