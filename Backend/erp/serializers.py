@@ -1186,6 +1186,32 @@ class SupplierSerializer(serializers.ModelSerializer):
         fields = '__all__'
         read_only_fields = ['id', 'created_at']
 
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            data = data.copy()
+            for key in ('tally_short_code', 'tally_ledger_name'):
+                if data.get(key) is not None and not str(data.get(key)).strip():
+                    data[key] = None
+        return super().to_internal_value(data)
+
+    def validate_tally_short_code(self, value):
+        if not value or not str(value).strip():
+            return None
+        val = str(value).strip().upper()
+        if len(val) > 20:
+            raise serializers.ValidationError("Tally Short Code cannot exceed 20 characters.")
+        if not re.match(r'^[A-Z0-9_-]+$', val):
+            raise serializers.ValidationError("Tally Short Code may only contain letters, digits, '-' or '_'.")
+        qs = Supplier.objects.filter(tally_short_code__iexact=val)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            existing = qs.first()
+            raise serializers.ValidationError(
+                f"Tally Short Code '{val}' is already assigned to '{existing.name}'."
+            )
+        return val
+
     def validate_name(self, value):
         if not value or not value.strip():
             raise serializers.ValidationError("Supplier Name is required.")
@@ -2815,6 +2841,19 @@ class StoreItemRateHistorySerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 
+class StoreItemCompactSerializer(serializers.ModelSerializer):
+    """Lightweight StoreItem serializer for dropdown pickers (skips stock math & rate history)."""
+    category_name = serializers.CharField(source='category.name', read_only=True)
+
+    class Meta:
+        model = StoreItem
+        fields = [
+            'id', 'item_code', 'item_name', 'category', 'category_name',
+            'unit', 'tally_item_name', 'tally_unit',
+            'base_rate', 'current_rate', 'default_status', 'is_active',
+        ]
+
+
 class StoreItemSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source='category.name', read_only=True)
     total_stock_qty = serializers.ReadOnlyField()
@@ -2849,9 +2888,11 @@ class StoreItemSerializer(serializers.ModelSerializer):
     def to_internal_value(self, data):
         if isinstance(data, dict):
             data = data.copy()
-            for field in ['base_rate', 'current_rate', 'weight', 'reorder_level', 'category']:
+            for field in ['base_rate', 'current_rate', 'weight', 'reorder_level', 'category', 'tally_unit']:
                 if data.get(field) == '':
                     data[field] = None
+            if data.get('tally_item_name') is not None and not str(data.get('tally_item_name')).strip():
+                data['tally_item_name'] = None
             if data.get('base_rate') is None:
                 data['base_rate'] = '0.00'
             if data.get('current_rate') is None:
@@ -2928,9 +2969,16 @@ class StorePurchaseOrderSerializer(serializers.ModelSerializer):
 
 class StoreMaterialInSerializer(serializers.ModelSerializer):
     supplier_name = serializers.SerializerMethodField()
+    supplier_short_code = serializers.CharField(source='supplier.tally_short_code', read_only=True)
+    supplier_tally_ledger = serializers.CharField(source='supplier.tally_ledger_name', read_only=True)
     item_code = serializers.CharField(source='item.item_code', read_only=True)
     item_name = serializers.CharField(source='item.item_name', read_only=True)
+    item_tally_name = serializers.CharField(source='item.tally_item_name', read_only=True)
+    item_tally_unit = serializers.CharField(source='item.tally_unit', read_only=True)
     production_unit_name = serializers.SerializerMethodField()
+    unit_tally_godown = serializers.CharField(source='production_unit.tally_godown_name', read_only=True)
+    computed_tally_company = serializers.SerializerMethodField()
+    computed_tally_voucher_no = serializers.SerializerMethodField()
 
     qty = serializers.DecimalField(
         max_digits=12, decimal_places=3, min_value=Decimal('0.001'),
@@ -2944,7 +2992,7 @@ class StoreMaterialInSerializer(serializers.ModelSerializer):
     class Meta:
         model = StoreMaterialIn
         fields = '__all__'
-        read_only_fields = ['id', 'created_at', 'total_amount']
+        read_only_fields = ['id', 'created_at', 'total_amount', 'tally_exported', 'tally_exported_at', 'tally_voucher_no']
 
     def get_supplier_name(self, obj):
         return obj.supplier.name if obj.supplier else ""
@@ -2952,10 +3000,18 @@ class StoreMaterialInSerializer(serializers.ModelSerializer):
     def get_production_unit_name(self, obj):
         return obj.production_unit.name if obj.production_unit else ""
 
+    def get_computed_tally_company(self, obj):
+        from .tally_sync import infer_tally_company
+        return infer_tally_company(obj.tally_po_no, obj.tally_company) or ""
+
+    def get_computed_tally_voucher_no(self, obj):
+        from .tally_sync import build_tally_voucher_no
+        return build_tally_voucher_no(obj.supplier, obj.bill_no) or obj.tally_voucher_no or ""
+
     def to_internal_value(self, data):
         if isinstance(data, dict):
             data = data.copy()
-            for key in ['po', 'production_unit', 'received_by', 'qty', 'bill_rate']:
+            for key in ['po', 'production_unit', 'received_by', 'qty', 'bill_rate', 'bill_date', 'tally_po_due_date', 'tally_po_no', 'tally_company']:
                 if data.get(key) == '':
                     data[key] = None
         return super().to_internal_value(data)

@@ -34,7 +34,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
-from django.db.models import Case, Count, DecimalField, IntegerField, OuterRef, Q, Subquery, Sum, Value, When
+from django.db.models import Case, CharField, Count, DecimalField, IntegerField, OuterRef, ProtectedError, Q, Subquery, Sum, Value, When
 from django.db.models.functions import Coalesce, Concat
 from django.http import HttpResponse
 from django.utils import timezone
@@ -64,8 +64,22 @@ from .models import (
 from .pagination import OptionalPagination
 from .permissions import (
     IsAdmin, IsAdminOrSandingSupervisor, IsAdminOrSupervisor,
-    IsContractor, IsSandingSupervisor, IsSupervisor, IsSupplierManager,
+    IsContractor, IsSandingSupervisor, IsStoreManager, IsSupervisor, IsSupplierManager,
     IsStorePersonnelManager
+)
+from .tally_sync import (
+    DEFAULT_TALLY_PURCHASE_LEDGER,
+    DEFAULT_TALLY_VOUCHER_TYPE,
+    TALLY_COMPANIES,
+    build_tally_master_mapping_workbook,
+    generate_material_in_tally_xml,
+    get_tally_mapping_summary,
+    group_material_in_bills,
+    import_tally_masters_from_excel,
+    import_tally_masters_from_xml,
+    infer_tally_company,
+    normalize_tally_company,
+    validate_bills_for_tally,
 )
 from .presentation_generator import (
     find_image_path, generate_brand_pptx_presentation,
@@ -89,7 +103,7 @@ from .serializers import (
     SampleCompactSerializer, SampleDropdownSerializer, SampleImageSerializer,
     SampleListSerializer, SampleSerializer, StockItemSerializer,
     StoreDailyIssueSerializer, StoreItemCategorySerializer,
-    StoreItemRateHistorySerializer, StoreItemSerializer, StoreMaterialInSerializer, StoreMaterialReturnSerializer,
+    StoreItemRateHistorySerializer, StoreItemCompactSerializer, StoreItemSerializer, StoreMaterialInSerializer, StoreMaterialReturnSerializer,
     StorePurchaseOrderItemSerializer, StorePurchaseOrderSerializer,
     StoreRequisitionSerializer, StoreStockAdjustmentSerializer,
     SupplierDebitNoteItemSerializer, SupplierDebitNoteSerializer,
@@ -417,6 +431,26 @@ class UserViewSet(viewsets.ModelViewSet):
         instance = serializer.save()
         if 'is_active' in serializer.validated_data and not serializer.validated_data['is_active']:
             UserSession.objects.filter(user=instance, is_active=True).update(is_active=False)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if instance.pk == request.user.pk:
+            return Response(
+                {'detail': 'You cannot delete your own active user account.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if request.user.role != 'admin' and instance.role not in ('contractor', 'supervisor'):
+            return Response(
+                {'detail': 'Store managers and supervisors can only delete contractors or supervisors.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {'detail': f"Cannot delete '{instance.get_full_name() or instance.username}' because it is referenced by protected records."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
     @action(detail=False, methods=['get'], url_path='supervisors')
     def supervisors(self, request):
@@ -1926,6 +1960,16 @@ class SupplierViewSet(viewsets.ModelViewSet):
         if self.action == 'destroy':
             return [IsAuthenticated(), IsAdmin()]
         return [IsAuthenticated()]
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {'detail': f"Cannot delete supplier '{instance.name}' because it is linked to existing Purchase Orders or Tax Invoices."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
 
 class SupplierPOViewSet(viewsets.ModelViewSet):
@@ -5813,30 +5857,23 @@ class StoreItemCategoryViewSet(viewsets.ModelViewSet):
 
 
 class StoreItemViewSet(viewsets.ModelViewSet):
-    queryset = StoreItem.objects.select_related('category').prefetch_related('rate_history').all()
+    queryset = StoreItem.objects.select_related('category').prefetch_related('rate_history__updated_by').all()
     serializer_class = StoreItemSerializer
     permission_classes = [IsAuthenticated]
     ordering = ['item_code']
 
+    def _is_compact_list(self):
+        return (
+            self.action == 'list'
+            and str(self.request.query_params.get('compact', '')).lower() in ('true', '1', 'yes')
+        )
+
+    def get_serializer_class(self):
+        if self._is_compact_list():
+            return StoreItemCompactSerializer
+        return StoreItemSerializer
+
     def get_queryset(self):
-        inward_sub = Subquery(
-            StoreMaterialIn.objects.filter(item=OuterRef('pk'))
-            .values('item')
-            .annotate(total=Sum('qty'))
-            .values('total')[:1],
-            output_field=DecimalField(max_digits=12, decimal_places=2)
-        )
-        issued_sub = Subquery(
-            StoreDailyIssue.objects.filter(item=OuterRef('pk'))
-            .values('item')
-            .annotate(total=Sum('qty'))
-            .values('total')[:1],
-            output_field=DecimalField(max_digits=12, decimal_places=2)
-        )
-        qs = StoreItem.objects.select_related('category').prefetch_related('rate_history').annotate(
-            inward_qty_sum=Coalesce(inward_sub, Value(Decimal('0.00'), output_field=DecimalField(max_digits=12, decimal_places=2))),
-            issued_qty_sum=Coalesce(issued_sub, Value(Decimal('0.00'), output_field=DecimalField(max_digits=12, decimal_places=2)))
-        ).all()
         category = self.request.query_params.get('category')
         search = self.request.query_params.get('search')
         status_param = self.request.query_params.get('default_status')
@@ -5846,10 +5883,95 @@ class StoreItemViewSet(viewsets.ModelViewSet):
             self.request.query_params.get('available_for_unit', '').lower() in ('true', '1') or
             self.request.query_params.get('in_stock_only', '').lower() in ('true', '1')
         )
+        is_compact = self._is_compact_list() and not available_for_unit and low_stock != 'true'
 
-        if unit_id:
-            # If available_for_unit is requested, the item MUST have been received (Material In) in this unit
-            if available_for_unit:
+        if is_compact:
+            qs = StoreItem.objects.select_related('category').all()
+        else:
+            dec_field = DecimalField(max_digits=14, decimal_places=3)
+            zero_val = Value(Decimal('0.00'), output_field=dec_field)
+
+            inward_sub = Subquery(
+                StoreMaterialIn.objects.filter(item=OuterRef('pk'))
+                .values('item')
+                .annotate(total=Sum('qty'))
+                .values('total')[:1],
+                output_field=dec_field,
+            )
+            inward_amt_sub = Subquery(
+                StoreMaterialIn.objects.filter(item=OuterRef('pk'))
+                .values('item')
+                .annotate(total=Sum('total_amount'))
+                .values('total')[:1],
+                output_field=dec_field,
+            )
+            issued_sub = Subquery(
+                StoreDailyIssue.objects.filter(item=OuterRef('pk'))
+                .values('item')
+                .annotate(total=Sum('qty'))
+                .values('total')[:1],
+                output_field=dec_field,
+            )
+            returned_sub = Subquery(
+                StoreMaterialReturn.objects.filter(item=OuterRef('pk'))
+                .values('item')
+                .annotate(total=Sum('qty'))
+                .values('total')[:1],
+                output_field=dec_field,
+            )
+            adjustment_sub = Subquery(
+                StoreStockAdjustment.objects.filter(item=OuterRef('pk'), status='approved')
+                .values('item')
+                .annotate(total=Sum('quantity_delta'))
+                .values('total')[:1],
+                output_field=dec_field,
+            )
+
+            annotations = {
+                'inward_qty_sum': Coalesce(inward_sub, zero_val),
+                'inward_amt_sum': Coalesce(inward_amt_sub, zero_val),
+                'issued_qty_sum': Coalesce(issued_sub, zero_val),
+                'returned_qty_sum': Coalesce(returned_sub, zero_val),
+                'adjustment_qty_sum': Coalesce(adjustment_sub, zero_val),
+            }
+
+            if unit_id:
+                u_inward_sub = Subquery(
+                    StoreMaterialIn.objects.filter(item=OuterRef('pk'), production_unit_id=unit_id)
+                    .values('item')
+                    .annotate(total=Sum('qty'))
+                    .values('total')[:1],
+                    output_field=dec_field,
+                )
+                u_returned_sub = Subquery(
+                    StoreMaterialReturn.objects.filter(item=OuterRef('pk'), production_unit_id=unit_id)
+                    .values('item')
+                    .annotate(total=Sum('qty'))
+                    .values('total')[:1],
+                    output_field=dec_field,
+                )
+                u_issued_sub = Subquery(
+                    StoreDailyIssue.objects.filter(item=OuterRef('pk'), production_unit_id=unit_id)
+                    .values('item')
+                    .annotate(total=Sum('qty'))
+                    .values('total')[:1],
+                    output_field=dec_field,
+                )
+                annotations.update({
+                    'unit_inward_qty_sum': Coalesce(u_inward_sub, zero_val),
+                    'unit_returned_qty_sum': Coalesce(u_returned_sub, zero_val),
+                    'unit_issued_qty_sum': Coalesce(u_issued_sub, zero_val),
+                    'unit_balance_annotated_for': Value(str(unit_id), output_field=CharField()),
+                })
+
+            qs = (
+                StoreItem.objects
+                .select_related('category')
+                .annotate(**annotations)
+                .all()
+            )
+
+            if unit_id and available_for_unit:
                 qs = qs.filter(inward_entries__production_unit_id=unit_id).distinct()
                 in_stock_ids = [
                     item.id for item in qs
@@ -5868,10 +5990,13 @@ class StoreItemViewSet(viewsets.ModelViewSet):
             )
         if status_param:
             qs = qs.filter(default_status=status_param)
-        
+
         if low_stock == 'true':
             low_ids = [item.id for item in qs if item.balance_stock_qty <= item.reorder_level]
             qs = qs.filter(id__in=low_ids)
+
+        if not self._is_compact_list():
+            qs = qs.prefetch_related('rate_history__updated_by')
 
         return qs.order_by('item_code')
 
@@ -6200,10 +6325,12 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        qs = StoreMaterialIn.objects.select_related('item', 'supplier', 'received_by').all().order_by('-inward_date', '-created_at')
+        qs = StoreMaterialIn.objects.select_related('item', 'supplier', 'production_unit', 'received_by').all().order_by('-inward_date', '-created_at')
         supplier_id = self.request.query_params.get('supplier')
         month = self.request.query_params.get('month')
         item_id = self.request.query_params.get('item')
+        tally_company = self.request.query_params.get('tally_company')
+        tally_exported = self.request.query_params.get('tally_exported')
         search = self.request.query_params.get('search')
 
         if supplier_id:
@@ -6212,15 +6339,58 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
             qs = qs.filter(month_year__icontains=month)
         if item_id:
             qs = qs.filter(item_id=item_id)
+        if tally_company:
+            if tally_company.lower() in ('unassigned', 'none', 'blank'):
+                qs = qs.filter(Q(tally_company__isnull=True) | Q(tally_company=''))
+            else:
+                norm_comp = normalize_tally_company(tally_company) or tally_company
+                qs = qs.filter(tally_company=norm_comp)
+        if tally_exported is not None and tally_exported != '':
+            if str(tally_exported).lower() in ('true', '1', 'yes'):
+                qs = qs.filter(tally_exported=True)
+            elif str(tally_exported).lower() in ('false', '0', 'no'):
+                qs = qs.filter(tally_exported=False)
         if search:
             qs = qs.filter(
                 Q(voucher_no__icontains=search) |
                 Q(bill_no__icontains=search) |
+                Q(tally_po_no__icontains=search) |
+                Q(tally_voucher_no__icontains=search) |
                 Q(supplier__name__icontains=search) |
                 Q(item__item_name__icontains=search) |
                 Q(item__item_code__icontains=search)
             )
         return qs
+
+    def perform_update(self, serializer):
+        old_obj = self.get_object()
+        old_sig = (
+            old_obj.bill_no, old_obj.bill_date, old_obj.inward_date, old_obj.supplier_id,
+            old_obj.item_id, old_obj.production_unit_id, old_obj.qty, old_obj.bill_rate,
+            old_obj.tally_po_no, old_obj.tally_po_due_date, old_obj.tally_company,
+        )
+        instance = serializer.save()
+        new_po_comp = StoreMaterialIn.infer_tally_company_from_po(instance.tally_po_no)
+        updated_fields = []
+        expected_total = (Decimal(str(instance.qty or 0)) * Decimal(str(instance.bill_rate or 0))).quantize(Decimal('0.01'))
+        if instance.total_amount != expected_total:
+            instance.total_amount = expected_total
+            updated_fields.append('total_amount')
+        if new_po_comp and instance.tally_company != new_po_comp:
+            instance.tally_company = new_po_comp
+            updated_fields.append('tally_company')
+
+        new_sig = (
+            instance.bill_no, instance.bill_date, instance.inward_date, instance.supplier_id,
+            instance.item_id, instance.production_unit_id, instance.qty, instance.bill_rate,
+            instance.tally_po_no, instance.tally_po_due_date, instance.tally_company,
+        )
+        if old_sig != new_sig and instance.tally_exported:
+            instance.tally_exported = False
+            instance.tally_exported_at = None
+            updated_fields.extend(['tally_exported', 'tally_exported_at'])
+        if updated_fields:
+            instance.save(update_fields=list(dict.fromkeys(updated_fields)))
 
     def perform_create(self, serializer):
         instance = serializer.save(received_by=self.request.user)
@@ -6265,9 +6435,11 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Invalid payload format. Expected JSON object.'}, status=status.HTTP_400_BAD_REQUEST)
 
         bill_no = (data.get('bill_no') or '').strip()
+        bill_date_raw = data.get('bill_date')
         supplier_id = data.get('supplier')
         inward_date = data.get('inward_date')
         production_unit_id = data.get('production_unit')
+        header_tally_company = normalize_tally_company(data.get('tally_company'))
         remark = (data.get('remark') or '').strip()
         voucher_prefix = (data.get('voucher_no') or '').strip()
         items_data = data.get('items') or []
@@ -6311,6 +6483,12 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
                 inward_date_obj = None
                 month_year_str = None
 
+        bill_date_obj = inward_date_obj
+        if bill_date_raw:
+            bill_date_obj, bill_date_err = _parse_iso_date_or_default(bill_date_raw, inward_date_obj, 'Supplier Bill Date')
+            if bill_date_err:
+                errors['bill_date'] = [bill_date_err]
+
         if not items_data or not isinstance(items_data, list) or len(items_data) == 0:
             errors['items'] = ['At least one item must be added to the invoice receipt.']
 
@@ -6352,20 +6530,39 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
             except Exception:
                 r_err['bill_rate'] = 'Valid bill rate is required.'
 
+            row_po_no = (row.get('tally_po_no') or '').strip() or None
+            row_due_raw = row.get('tally_po_due_date')
+            row_due_date = None
+            if row_due_raw:
+                row_due_date, due_err = _parse_iso_date_or_default(row_due_raw, None, 'Tally PO Due Date')
+                if due_err:
+                    r_err['tally_po_due_date'] = due_err
+
             if r_err:
                 row_errors.append({'row': idx + 1, 'errors': r_err})
             elif s_item:
+                row_company = infer_tally_company(row_po_no, header_tally_company)
                 validated_items.append({
                     'item': s_item,
                     'qty': qty,
                     'rate': rate,
                     'unit': row.get('unit') or s_item.unit or 'pcs',
                     'voucher_no': (row.get('voucher_no') or '').strip(),
+                    'tally_po_no': row_po_no,
+                    'tally_po_due_date': row_due_date,
+                    'tally_company': row_company,
                     'remark': (row.get('remark') or '').strip()
                 })
 
         if row_errors:
             return Response({'detail': 'Validation failed for some items.', 'row_errors': row_errors}, status=status.HTTP_400_BAD_REQUEST)
+
+        companies_in_bill = {it['tally_company'] for it in validated_items if it.get('tally_company')}
+        if len(companies_in_bill) > 1:
+            return Response({
+                'detail': f"Items in one bill reference conflicting Tally companies ({', '.join(sorted(companies_in_bill))}). Keep PEPL and PE POs on separate bills."
+            }, status=status.HTTP_400_BAD_REQUEST)
+        bill_resolved_company = next(iter(companies_in_bill), header_tally_company)
 
         year = timezone.now().strftime('%Y')
         created_records = []
@@ -6402,7 +6599,11 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
                 inward_date=inward_date_obj,
                 month_year=month_year_str,
                 bill_no=bill_no,
+                bill_date=bill_date_obj,
                 supplier=supplier,
+                tally_po_no=v_item.get('tally_po_no'),
+                tally_po_due_date=v_item.get('tally_po_due_date'),
+                tally_company=v_item.get('tally_company') or bill_resolved_company,
                 item=s_item,
                 qty=qty,
                 unit=unit,
@@ -9128,5 +9329,267 @@ class DatabaseRelationshipsPDFView(APIView):
 
     def get(self, request):
         return generate_db_relationships_pdf()
+
+
+# ────────────────────────── TallyPrime 7.2 Integration Views (Store Material In) ──────────────────────────
+
+def _filter_material_in_for_tally(request_params):
+    qs = StoreMaterialIn.objects.select_related('supplier', 'item', 'production_unit').all()
+    date_from = (request_params.get('date_from') or '').strip()
+    date_to = (request_params.get('date_to') or '').strip()
+    supplier_id = (request_params.get('supplier') or '').strip()
+    search = (request_params.get('search') or '').strip()
+
+    if date_from:
+        qs = qs.filter(inward_date__gte=date_from)
+    if date_to:
+        qs = qs.filter(inward_date__lte=date_to)
+    if supplier_id:
+        qs = qs.filter(supplier_id=supplier_id)
+    if search:
+        qs = qs.filter(
+            Q(bill_no__icontains=search) |
+            Q(tally_po_no__icontains=search) |
+            Q(tally_voucher_no__icontains=search) |
+            Q(supplier__name__icontains=search) |
+            Q(item__item_name__icontains=search)
+        )
+    return qs
+
+
+def _serialize_tally_bill(bill):
+    return {
+        'bill_key': bill['bill_key'],
+        'supplier_id': bill['supplier_id'],
+        'supplier_name': bill['supplier_name'],
+        'tally_ledger_name': bill['tally_ledger_name'],
+        'tally_short_code': bill['tally_short_code'],
+        'bill_no': bill['bill_no'],
+        'tally_voucher_no': bill['tally_voucher_no'],
+        'inward_date': bill['inward_date'].strftime('%Y-%m-%d') if bill['inward_date'] else None,
+        'bill_date': bill['bill_date'].strftime('%Y-%m-%d') if bill['bill_date'] else None,
+        'resolved_company': bill['resolved_company'],
+        'po_numbers': bill['po_numbers'],
+        'narration': bill['narration'],
+        'total_amount': float(bill['total_amount']),
+        'item_count': len(bill['rows']),
+        'exported_all': bill['exported_all'],
+        'exported_any': bill['exported_any'],
+        'last_exported_at': bill['last_exported_at'].isoformat() if bill['last_exported_at'] else None,
+        'is_valid': bill['is_valid'],
+        'errors': bill['errors'],
+        'warnings': bill['warnings'],
+        'items': [
+            {
+                'id': str(r.id),
+                'item_id': str(r.item_id),
+                'item_code': r.item.item_code if r.item else '',
+                'item_name': r.item.item_name if r.item else '',
+                'tally_item_name': (r.item.tally_item_name or r.item.item_name) if r.item else '',
+                'unit': r.unit,
+                'tally_unit': (r.item.tally_unit or r.unit) if r.item else r.unit,
+                'qty': float(r.qty),
+                'bill_rate': float(r.bill_rate),
+                'total_amount': float(r.total_amount),
+                'production_unit_id': str(r.production_unit_id) if r.production_unit_id else None,
+                'production_unit_name': r.production_unit.name if r.production_unit else '',
+                'tally_godown_name': (r.production_unit.tally_godown_name or r.production_unit.name) if r.production_unit else '',
+                'tally_po_no': r.tally_po_no or '',
+                'tally_po_due_date': r.tally_po_due_date.strftime('%Y-%m-%d') if r.tally_po_due_date else None,
+                'tally_company': r.tally_company or '',
+                'tally_exported': r.tally_exported,
+            }
+            for r in bill['rows']
+        ],
+    }
+
+
+class StoreTallyBillsPreviewView(APIView):
+    permission_classes = [IsAuthenticated, IsStoreManager]
+
+    def get(self, request):
+        company_filter = (request.query_params.get('company') or 'all').strip()
+        status_filter = (request.query_params.get('status') or 'all').strip().lower()
+
+        qs = _filter_material_in_for_tally(request.query_params)
+        bills = group_material_in_bills(qs)
+        validate_bills_for_tally(bills)
+
+        filtered = []
+        norm_comp = normalize_tally_company(company_filter) if company_filter.lower() not in ('all', 'unassigned', '') else None
+        for bill in bills:
+            if company_filter.lower() == 'unassigned':
+                if bill['resolved_company']:
+                    continue
+            elif norm_comp and bill['resolved_company'] != norm_comp:
+                continue
+
+            if status_filter == 'pending' and bill['exported_all']:
+                continue
+            elif status_filter == 'exported' and not bill['exported_all']:
+                continue
+            filtered.append(bill)
+
+        serialized = [_serialize_tally_bill(b) for b in filtered]
+        return Response({
+            'companies': list(TALLY_COMPANIES),
+            'summary': {
+                'total_bills': len(serialized),
+                'ready_count': sum(1 for b in serialized if b['is_valid']),
+                'error_count': sum(1 for b in serialized if not b['is_valid']),
+                'pending_count': sum(1 for b in serialized if not b['exported_all']),
+                'exported_count': sum(1 for b in serialized if b['exported_all']),
+            },
+            'bills': serialized,
+        })
+
+
+class StoreTallyExportXMLView(APIView):
+    permission_classes = [IsAuthenticated, IsStoreManager]
+
+    def post(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        target_company = normalize_tally_company(data.get('company'))
+        if not target_company:
+            return Response(
+                {'detail': f"Please select a valid Tally Company ({', '.join(TALLY_COMPANIES)})."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        bill_keys = set(data.get('bill_keys') or [])
+        include_exported = bool(data.get('include_exported', False))
+        mark_exported = bool(data.get('mark_exported', True))
+        purchase_ledger = (data.get('purchase_ledger') or DEFAULT_TALLY_PURCHASE_LEDGER).strip() or DEFAULT_TALLY_PURCHASE_LEDGER
+        voucher_type = (data.get('voucher_type') or DEFAULT_TALLY_VOUCHER_TYPE).strip() or DEFAULT_TALLY_VOUCHER_TYPE
+
+        qs = _filter_material_in_for_tally(data)
+        bills = group_material_in_bills(qs)
+        validate_bills_for_tally(bills)
+
+        selected_bills = []
+        for bill in bills:
+            if bill_keys:
+                if bill['bill_key'] in bill_keys:
+                    selected_bills.append(bill)
+            else:
+                if bill['resolved_company'] == target_company and (include_exported or not bill['exported_all']):
+                    selected_bills.append(bill)
+
+        if not selected_bills:
+            return Response(
+                {'detail': f"No matching Material In bills found to export for {target_company}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        mismatched_company = [b for b in selected_bills if b['resolved_company'] != target_company]
+        if mismatched_company:
+            return Response(
+                {
+                    'detail': f"Some selected bills do not belong to {target_company}. Export PEPL (Str) and PE (Str) in separate XML files.",
+                    'invalid_bills': [
+                        {'bill_no': b['bill_no'], 'supplier_name': b['supplier_name'], 'errors': [f"Resolved company is '{b['resolved_company'] or 'Unassigned'}'"]}
+                        for b in mismatched_company
+                    ],
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        invalid_bills = [b for b in selected_bills if not b['is_valid']]
+        if invalid_bills:
+            return Response(
+                {
+                    'detail': f"Validation failed for {len(invalid_bills)} bill(s). Resolve highlighted mapping/data errors before downloading XML.",
+                    'invalid_bills': [
+                        {
+                            'bill_key': b['bill_key'],
+                            'bill_no': b['bill_no'],
+                            'supplier_name': b['supplier_name'],
+                            'errors': b['errors'],
+                        }
+                        for b in invalid_bills
+                    ],
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        xml_text = generate_material_in_tally_xml(
+            selected_bills,
+            company_name=target_company,
+            purchase_ledger=purchase_ledger,
+            voucher_type=voucher_type,
+        )
+
+        if mark_exported:
+            now = timezone.now()
+            with transaction.atomic():
+                for bill in selected_bills:
+                    row_ids = [r.id for r in bill['rows']]
+                    StoreMaterialIn.objects.filter(id__in=row_ids).update(
+                        tally_exported=True,
+                        tally_exported_at=now,
+                        tally_voucher_no=bill['tally_voucher_no'],
+                        tally_company=target_company,
+                    )
+
+        safe_comp = re.sub(r'[^A-Za-z0-9]+', '_', target_company).strip('_')
+        date_stamp = timezone.localdate().strftime('%Y-%m-%d')
+        filename = f"Tally_Material_In_{safe_comp}_{date_stamp}.xml"
+
+        response = HttpResponse(xml_text, content_type='application/xml; charset=utf-8')
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
+
+
+class StoreTallyMappingStatusView(APIView):
+    permission_classes = [IsAuthenticated, IsStoreManager]
+
+    def get(self, request):
+        return Response(get_tally_mapping_summary())
+
+
+class StoreTallyMasterTemplateView(APIView):
+    permission_classes = [IsAuthenticated, IsStoreManager]
+
+    def get(self, request):
+        xlsx_bytes = build_tally_master_mapping_workbook()
+        response = HttpResponse(
+            xlsx_bytes,
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        response['Content-Disposition'] = 'attachment; filename="ERP_Tally_Master_Mapping_Template.xlsx"'
+        return response
+
+
+class StoreTallyMasterImportView(APIView):
+    permission_classes = [IsAuthenticated, IsStoreManager]
+
+    def post(self, request):
+        file_obj = request.FILES.get('file')
+        if not file_obj:
+            return Response({'detail': 'Please upload a Tally Master XML or Excel (.xlsx) file.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        fname = (file_obj.name or '').lower()
+        auto_suggest = str(request.data.get('auto_suggest_short_codes', 'false')).lower() in ('true', '1', 'yes')
+        try:
+            if fname.endswith('.xml'):
+                stats = import_tally_masters_from_xml(file_obj.read(), auto_suggest_short_codes=auto_suggest)
+                source_type = 'Tally XML'
+            elif fname.endswith('.xlsx') or fname.endswith('.xlsm'):
+                stats = import_tally_masters_from_excel(file_obj)
+                source_type = 'Excel Mapping Workbook'
+            else:
+                return Response(
+                    {'detail': 'Unsupported file type. Upload a Tally .xml export or .xlsx mapping workbook.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        except Exception as exc:
+            return Response({'detail': f"Failed to import Tally masters: {str(exc)}"}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response({
+            'message': f'Tally master sync completed from {source_type}.',
+            'source_type': source_type,
+            'stats': stats,
+            'mapping_summary': get_tally_mapping_summary(),
+        })
 
 

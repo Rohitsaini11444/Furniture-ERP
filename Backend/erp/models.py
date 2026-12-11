@@ -34,6 +34,13 @@ class ProductionUnit(models.Model):
     name = models.CharField(max_length=150, verbose_name="Unit / Factory Name")
     unit_code = models.CharField(max_length=50, unique=True, verbose_name="Unit Code")
     location = models.CharField(max_length=255, blank=True, null=True, verbose_name="Location / Address")
+    tally_godown_name = models.CharField(
+        max_length=150,
+        blank=True,
+        null=True,
+        verbose_name="Tally Godown Name",
+        help_text="Exact Godown name in Tally (e.g. Unit # 01, Unit # 11)",
+    )
     capacity_pcs = models.IntegerField(default=1000, verbose_name="Monthly Capacity (pcs)")
     is_active = models.BooleanField(default=True, verbose_name="Is Active")
     created_at = models.DateTimeField(default=timezone.now)
@@ -535,10 +542,32 @@ class Supplier(models.Model):
     state_name = models.CharField(max_length=100, blank=True, null=True, verbose_name='State Name')
     cartage_gst_rate = models.DecimalField(max_digits=5, decimal_places=2, default=18.00, verbose_name='Cartage GST Rate (%)')
     cartage_ledger_name = models.CharField(max_length=200, default='PUR. CARTAGE GST @ 18% -  3 %', verbose_name='Cartage Ledger Name')
+    tally_ledger_name = models.CharField(
+        max_length=200,
+        blank=True,
+        null=True,
+        verbose_name='Tally Ledger Name',
+        help_text='Exact Sundry Creditor ledger name in Tally (defaults to Supplier Name if blank)',
+    )
+    tally_short_code = models.CharField(
+        max_length=20,
+        unique=True,
+        blank=True,
+        null=True,
+        verbose_name='Tally Short Code (Prefix)',
+        help_text='Unique voucher prefix for Tally (e.g. VP -> VP-001, MS -> MS-001)',
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ['name']
+
+    def save(self, *args, **kwargs):
+        if self.tally_short_code is not None:
+            self.tally_short_code = self.tally_short_code.strip().upper() or None
+        if self.tally_ledger_name is not None:
+            self.tally_ledger_name = self.tally_ledger_name if self.tally_ledger_name.strip() else None
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.name
@@ -1237,6 +1266,20 @@ class StoreItem(models.Model):
     item_name = models.CharField(max_length=200, verbose_name="Item Name")
     category = models.ForeignKey(StoreItemCategory, on_delete=models.SET_NULL, null=True, blank=True, related_name="items")
     unit = models.CharField(max_length=30, default="pcs", verbose_name="Unit")
+    tally_item_name = models.CharField(
+        max_length=200,
+        blank=True,
+        null=True,
+        verbose_name="Tally Stock Item Name",
+        help_text="Exact Stock Item name in Tally (defaults to Item Name if blank)",
+    )
+    tally_unit = models.CharField(
+        max_length=50,
+        blank=True,
+        null=True,
+        verbose_name="Tally Unit (UOM)",
+        help_text="Exact Unit name in Tally (e.g. No., Mtr, Kg., Bundle)",
+    )
     base_rate = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, verbose_name="Master Base Rate (₹)")
     current_rate = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, verbose_name="Current Effective Rate (₹)")
     weight = models.DecimalField(max_digits=10, decimal_places=3, null=True, blank=True, verbose_name="Weight per unit")
@@ -1295,12 +1338,19 @@ class StoreItem(models.Model):
 
     @property
     def weighted_average_rate(self):
-        inward_agg = self.inward_entries.aggregate(
-            total_qty=Sum('qty'),
-            total_amt=Sum('total_amount')
-        )
-        t_qty = inward_agg['total_qty'] or Decimal('0.00')
-        t_amt = inward_agg['total_amt'] or Decimal('0.00')
+        if (
+            hasattr(self, 'inward_qty_sum') and self.inward_qty_sum is not None
+            and hasattr(self, 'inward_amt_sum') and self.inward_amt_sum is not None
+        ):
+            t_qty = Decimal(str(self.inward_qty_sum))
+            t_amt = Decimal(str(self.inward_amt_sum))
+        else:
+            inward_agg = self.inward_entries.aggregate(
+                total_qty=Sum('qty'),
+                total_amt=Sum('total_amount')
+            )
+            t_qty = inward_agg['total_qty'] or Decimal('0.00')
+            t_amt = inward_agg['total_amt'] or Decimal('0.00')
         if t_qty > Decimal('0.00') and t_amt > Decimal('0.00'):
             return round(t_amt / t_qty, 2)
         return self.current_rate or self.base_rate
@@ -1319,6 +1369,16 @@ class StoreItem(models.Model):
         """Calculates available balance strictly for a specific production unit."""
         if not unit_id:
             return self.balance_stock_qty
+        if (
+            getattr(self, 'unit_balance_annotated_for', None) == str(unit_id)
+            and hasattr(self, 'unit_inward_qty_sum')
+            and hasattr(self, 'unit_returned_qty_sum')
+            and hasattr(self, 'unit_issued_qty_sum')
+        ):
+            inward = Decimal(str(self.unit_inward_qty_sum or '0.00'))
+            returned = Decimal(str(self.unit_returned_qty_sum or '0.00'))
+            issued = Decimal(str(self.unit_issued_qty_sum or '0.00'))
+            return (inward + returned) - issued
         inward = self.inward_entries.filter(production_unit_id=unit_id).aggregate(total=Sum('qty'))['total'] or Decimal('0.00')
         returned = self.return_entries.filter(production_unit_id=unit_id).aggregate(total=Sum('qty'))['total'] or Decimal('0.00')
         issued = self.daily_issues.filter(production_unit_id=unit_id).aggregate(total=Sum('qty'))['total'] or Decimal('0.00')
@@ -1431,8 +1491,27 @@ class StoreMaterialIn(models.Model):
     inward_date = models.DateField(default=timezone.now)
     month_year = models.CharField(max_length=30, blank=True, null=True, help_text="e.g. Jul-26")
     bill_no = models.CharField(max_length=100, verbose_name="Supplier Bill / Invoice #")
+    bill_date = models.DateField(null=True, blank=True, verbose_name="Supplier Bill / Invoice Date")
     supplier = models.ForeignKey('Supplier', on_delete=models.CASCADE, related_name="store_inwards")
     po = models.ForeignKey(StorePurchaseOrder, on_delete=models.SET_NULL, null=True, blank=True, related_name="inward_receipts")
+    tally_po_no = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        verbose_name="Tally PO Number",
+        help_text="e.g. MPO/26-27/PEPL-02082 or MPO/26-27/PE-01859",
+    )
+    tally_po_due_date = models.DateField(null=True, blank=True, verbose_name="Tally PO Due Date")
+    tally_company = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        verbose_name="Tally Company",
+        help_text="PEPL (Str) or PE (Str) — auto-detected from Tally PO No.",
+    )
+    tally_exported = models.BooleanField(default=False, verbose_name="Exported to Tally XML")
+    tally_exported_at = models.DateTimeField(null=True, blank=True, verbose_name="Last Tally Export Time")
+    tally_voucher_no = models.CharField(max_length=120, blank=True, null=True, verbose_name="Tally Voucher No.")
     item = models.ForeignKey(StoreItem, on_delete=models.CASCADE, related_name="inward_entries")
     qty = models.DecimalField(max_digits=12, decimal_places=3, verbose_name="Received Qty")
     unit = models.CharField(max_length=30, default="pcs", verbose_name="Unit")
@@ -1446,6 +1525,18 @@ class StoreMaterialIn(models.Model):
     class Meta:
         ordering = ['-created_at', '-inward_date']
 
+    @staticmethod
+    def infer_tally_company_from_po(po_no):
+        """Infer PEPL (Str) vs PE (Str) from Tally PO number (checks PEPL before PE)."""
+        if not po_no:
+            return None
+        upper = str(po_no).strip().upper()
+        if re.search(r'(?:^|[/\-_\s])PEPL(?:[/\-_\s\d]|$)', upper):
+            return 'PEPL (Str)'
+        if re.search(r'(?:^|[/\-_\s])PE(?:[/\-_\s\d]|$)', upper):
+            return 'PE (Str)'
+        return None
+
     def save(self, *args, **kwargs):
         if hasattr(self.inward_date, 'date'):
             self.inward_date = self.inward_date.date()
@@ -1454,6 +1545,30 @@ class StoreMaterialIn(models.Model):
                 self.inward_date = datetime.strptime(self.inward_date, '%Y-%m-%d').date()
             except Exception:
                 pass
+        if hasattr(self.bill_date, 'date'):
+            self.bill_date = self.bill_date.date()
+        elif isinstance(self.bill_date, str):
+            try:
+                self.bill_date = datetime.strptime(self.bill_date, '%Y-%m-%d').date()
+            except Exception:
+                self.bill_date = None
+        if not self.bill_date and self.inward_date:
+            self.bill_date = self.inward_date
+        if hasattr(self.tally_po_due_date, 'date'):
+            self.tally_po_due_date = self.tally_po_due_date.date()
+        elif isinstance(self.tally_po_due_date, str):
+            try:
+                self.tally_po_due_date = datetime.strptime(self.tally_po_due_date, '%Y-%m-%d').date()
+            except Exception:
+                self.tally_po_due_date = None
+        if self.tally_po_no:
+            self.tally_po_no = self.tally_po_no.strip() or None
+            if not self.tally_company:
+                inferred = self.infer_tally_company_from_po(self.tally_po_no)
+                if inferred:
+                    self.tally_company = inferred
+        if self.tally_company:
+            self.tally_company = self.tally_company.strip() or None
         if not self.month_year and self.inward_date:
             if hasattr(self.inward_date, 'strftime'):
                 self.month_year = self.inward_date.strftime('%b-%y')

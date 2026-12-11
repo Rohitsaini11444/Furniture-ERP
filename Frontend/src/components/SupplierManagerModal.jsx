@@ -20,11 +20,16 @@ export default function SupplierManagerModal({ isOpen, onClose, onUpdated }) {
     state_name: '',
     cartage_gst_rate: '18.00',
     cartage_ledger_name: 'PUR. CARTAGE GST @ 18% -  3 %',
+    tally_ledger_name: '',
+    tally_short_code: '',
     address: '',
   });
 
   const [saving, setSaving] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState(null);
 
   const fetchSuppliers = async () => {
     setLoading(true);
@@ -41,6 +46,8 @@ export default function SupplierManagerModal({ isOpen, onClose, onUpdated }) {
   useEffect(() => {
     if (isOpen) {
       fetchSuppliers();
+      setDeleteTarget(null);
+      setDeleteError(null);
     }
   }, [isOpen]);
 
@@ -68,6 +75,8 @@ export default function SupplierManagerModal({ isOpen, onClose, onUpdated }) {
       state_name: '',
       cartage_gst_rate: '18.00',
       cartage_ledger_name: 'PUR. CARTAGE GST @ 18% -  3 %',
+      tally_ledger_name: '',
+      tally_short_code: '',
       address: '',
     });
     setFieldErrors({});
@@ -83,22 +92,33 @@ export default function SupplierManagerModal({ isOpen, onClose, onUpdated }) {
       state_name: sup.state_name || '',
       cartage_gst_rate: sup.cartage_gst_rate !== undefined ? String(sup.cartage_gst_rate) : '18.00',
       cartage_ledger_name: sup.cartage_ledger_name || 'PUR. CARTAGE GST @ 18% -  3 %',
+      tally_ledger_name: sup.tally_ledger_name || '',
+      tally_short_code: sup.tally_short_code || '',
       address: sup.address || '',
     });
     setFieldErrors({});
     setIsFormOpen(true);
   };
 
-  const handleDelete = async (sup) => {
-    if (window.confirm(`Are you sure you want to delete supplier "${sup.name}"?`)) {
-      try {
-        await api.delete(`/suppliers/${sup.id}/`);
-        fetchSuppliers();
-        if (onUpdated) onUpdated();
-      } catch (err) {
-        console.error(err);
-        alert(err.response?.data?.detail || 'Failed to delete supplier.');
-      }
+  const handleDelete = (sup) => {
+    setDeleteError(null);
+    setDeleteTarget(sup);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await api.delete(`/suppliers/${deleteTarget.id}/`);
+      setDeleteTarget(null);
+      await fetchSuppliers();
+      if (onUpdated) onUpdated();
+    } catch (err) {
+      console.error(err);
+      setDeleteError(err.response?.data?.detail || err.response?.data?.error || 'Failed to delete supplier.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -120,6 +140,8 @@ export default function SupplierManagerModal({ isOpen, onClose, onUpdated }) {
         gstin: form.gstin.trim().toUpperCase(),
         state_name: form.state_name.trim(),
         cartage_ledger_name: form.cartage_ledger_name.trim(),
+        tally_ledger_name: form.tally_ledger_name.trim() || null,
+        tally_short_code: form.tally_short_code.trim().toUpperCase() || null,
         address: form.address.trim(),
       };
 
@@ -524,6 +546,56 @@ export default function SupplierManagerModal({ isOpen, onClose, onUpdated }) {
                       </div>
                     )}
                   </div>
+
+                  {/* Tally Short Code (Prefix) */}
+                  <div className="form-group" style={{ margin: 0 }}>
+                    <label className="form-label" style={{ fontWeight: 700, fontSize: '0.85rem', color: fieldErrors.tally_short_code ? '#dc2626' : '#1e3a8a', marginBottom: '6px' }}>
+                      Tally Short Code (Prefix)
+                    </label>
+                    <input
+                      type="text"
+                      className="form-input"
+                      placeholder="e.g. VP, MS, APM (VP-001)"
+                      style={{
+                        height: '42px',
+                        borderRadius: '8px',
+                        textTransform: 'uppercase',
+                        fontWeight: 700,
+                        borderColor: fieldErrors.tally_short_code ? '#dc2626' : '#93c5fd',
+                        backgroundColor: fieldErrors.tally_short_code ? '#fff5f5' : '#eff6ff',
+                        fontSize: '0.88rem'
+                      }}
+                      value={form.tally_short_code}
+                      onChange={e => handleInputChange('tally_short_code', e.target.value.toUpperCase())}
+                    />
+                    {fieldErrors.tally_short_code && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#dc2626', fontSize: '0.78rem', marginTop: '4px' }}>
+                        <AlertCircle size={13} style={{ flexShrink: 0 }} />
+                        <span>{fieldErrors.tally_short_code}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Tally Ledger Name */}
+                  <div className="form-group" style={{ margin: 0 }}>
+                    <label className="form-label" style={{ fontWeight: 700, fontSize: '0.85rem', color: '#1e3a8a', marginBottom: '6px' }}>
+                      Tally Ledger Name (Exact)
+                    </label>
+                    <input
+                      type="text"
+                      className="form-input"
+                      placeholder="Defaults to Supplier Name if blank"
+                      style={{
+                        height: '42px',
+                        borderRadius: '8px',
+                        borderColor: '#93c5fd',
+                        backgroundColor: '#eff6ff',
+                        fontSize: '0.88rem'
+                      }}
+                      value={form.tally_ledger_name}
+                      onChange={e => handleInputChange('tally_ledger_name', e.target.value)}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -762,6 +834,11 @@ export default function SupplierManagerModal({ isOpen, onClose, onUpdated }) {
                               <span style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.84rem' }}>
                                 {sup.name}
                               </span>
+                              {sup.tally_short_code && (
+                                <span style={{ fontSize: '0.68rem', fontWeight: 800, color: '#1e40af', backgroundColor: '#dbeafe', padding: '1px 6px', borderRadius: '5px' }}>
+                                  {sup.tally_short_code}
+                                </span>
+                              )}
                             </div>
                           </td>
 
@@ -886,6 +963,117 @@ export default function SupplierManagerModal({ isOpen, onClose, onUpdated }) {
           )}
         </div>
       </div>
+
+      {/* Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="modal-overlay"
+          onClick={() => !deleting && setDeleteTarget(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(2px)',
+            zIndex: 1200,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem'
+          }}
+        >
+          <div
+            className="modal-content"
+            onClick={e => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '430px',
+              backgroundColor: '#ffffff',
+              borderRadius: '16px',
+              padding: '1.5rem',
+              textAlign: 'center',
+              boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.35)'
+            }}
+          >
+            <div style={{
+              width: '50px',
+              height: '50px',
+              borderRadius: '50%',
+              backgroundColor: '#fef2f2',
+              color: '#dc2626',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              margin: '0 auto 1rem auto'
+            }}>
+              <Trash2 size={24} />
+            </div>
+            <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '1.15rem', fontWeight: 800, color: '#0f172a' }}>
+              Delete Supplier?
+            </h3>
+            <p style={{ margin: '0 0 0.75rem 0', fontSize: '0.88rem', color: '#475569', lineHeight: 1.5 }}>
+              Are you sure you want to delete supplier <strong style={{ color: '#0f172a' }}>{deleteTarget.name}</strong>?
+            </p>
+            {deleteError && (
+              <div style={{
+                margin: '0 0 0.85rem 0',
+                padding: '0.65rem 0.85rem',
+                borderRadius: '8px',
+                backgroundColor: '#fef2f2',
+                border: '1px solid #fecaca',
+                fontSize: '0.8rem',
+                color: '#dc2626',
+                textAlign: 'left',
+                display: 'flex',
+                gap: '0.5rem',
+                alignItems: 'center'
+              }}>
+                <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                <span>{deleteError}</span>
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', marginTop: '1rem' }}>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleting}
+                style={{
+                  padding: '0.55rem 1.1rem',
+                  borderRadius: '8px',
+                  border: '1px solid #cbd5e1',
+                  backgroundColor: '#ffffff',
+                  color: '#475569',
+                  fontWeight: 700,
+                  fontSize: '0.85rem',
+                  cursor: deleting ? 'not-allowed' : 'pointer'
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={deleting}
+                style={{
+                  padding: '0.55rem 1.25rem',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: '#dc2626',
+                  color: '#ffffff',
+                  fontWeight: 700,
+                  fontSize: '0.85rem',
+                  cursor: deleting ? 'not-allowed' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                <Trash2 size={14} />
+                {deleting ? 'Deleting...' : 'Yes, Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

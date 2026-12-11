@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import api from '../api/axios';
 import {
-  X, Users, Hammer, Briefcase, Plus, Edit, Search, Check, AlertCircle,
+  X, Users, Hammer, Briefcase, Plus, Edit, Trash2, Search, Check, AlertCircle, AlertTriangle,
   Phone, Mail, Factory, Shield, Sparkles, CheckCircle2, UserCheck, ChevronRight
 } from 'lucide-react';
 
@@ -52,6 +52,9 @@ export default function ContractorManagerModal({
   const [saving, setSaving] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [generalError, setGeneralError] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState(null);
 
   // Fetch personnel and dropdown dependencies when modal opens
   const fetchPersonnel = async () => {
@@ -82,6 +85,8 @@ export default function ContractorManagerModal({
   useEffect(() => {
     if (isOpen) {
       fetchPersonnel();
+      setDeleteTarget(null);
+      setDeleteError(null);
       if (initialEditPersonnel) {
         handleOpenEdit(initialEditPersonnel);
       } else {
@@ -259,6 +264,24 @@ export default function ContractorManagerModal({
       }
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await api.delete(`/users/${deleteTarget.id}/`);
+      setDeleteTarget(null);
+      await fetchPersonnel();
+      if (onUpdated) onUpdated();
+    } catch (err) {
+      console.error('Failed to delete staff:', err);
+      const resData = err.response?.data;
+      setDeleteError(resData?.detail || resData?.error || err.message || 'Failed to delete staff profile.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -1203,28 +1226,54 @@ export default function ContractorManagerModal({
                               </span>
                             </td>
                             <td style={{ padding: '12px 18px', textAlign: 'center' }}>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenEdit(p)}
-                                style={{
-                                  padding: '5px 10px',
-                                  borderRadius: '6px',
-                                  border: '1px solid #cbd5e1',
-                                  backgroundColor: '#ffffff',
-                                  color: '#334155',
-                                  fontWeight: 700,
-                                  fontSize: '0.78rem',
-                                  cursor: 'pointer',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '4px',
-                                  transition: 'all 0.15s ease'
-                                }}
-                                onMouseEnter={e => { e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-                                onMouseLeave={e => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
-                              >
-                                <Edit size={13} /> Edit
-                              </button>
+                              <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEdit(p)}
+                                  title={`Edit ${isContr ? 'Contractor' : 'Supervisor'}`}
+                                  style={{
+                                    padding: '5px 10px',
+                                    borderRadius: '6px',
+                                    border: '1px solid #cbd5e1',
+                                    backgroundColor: '#ffffff',
+                                    color: '#334155',
+                                    fontWeight: 700,
+                                    fontSize: '0.78rem',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    transition: 'all 0.15s ease'
+                                  }}
+                                  onMouseEnter={e => { e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+                                  onMouseLeave={e => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
+                                >
+                                  <Edit size={13} /> Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => { setDeleteError(null); setDeleteTarget(p); }}
+                                  title={`Delete ${isContr ? 'Contractor' : 'Supervisor'}`}
+                                  aria-label={`Delete ${p.full_name || p.username}`}
+                                  style={{
+                                    backgroundColor: '#fef2f2',
+                                    border: '1px solid #fecaca',
+                                    color: '#dc2626',
+                                    width: '30px',
+                                    height: '30px',
+                                    borderRadius: '6px',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    transition: 'all 0.15s ease'
+                                  }}
+                                  onMouseEnter={e => { e.currentTarget.style.backgroundColor = '#fee2e2'; }}
+                                  onMouseLeave={e => { e.currentTarget.style.backgroundColor = '#fef2f2'; }}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1237,6 +1286,141 @@ export default function ContractorManagerModal({
           )}
         </div>
       </div>
+
+      {/* Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="modal-overlay"
+          onClick={() => !deleting && setDeleteTarget(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(2px)',
+            zIndex: 1200,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem'
+          }}
+        >
+          <div
+            className="modal-content"
+            onClick={e => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '430px',
+              backgroundColor: '#ffffff',
+              borderRadius: '16px',
+              padding: '1.5rem',
+              textAlign: 'center',
+              boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.35)'
+            }}
+          >
+            <div style={{
+              width: '50px',
+              height: '50px',
+              borderRadius: '50%',
+              backgroundColor: '#fef2f2',
+              color: '#dc2626',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              margin: '0 auto 1rem auto'
+            }}>
+              <Trash2 size={24} />
+            </div>
+            <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '1.15rem', fontWeight: 800, color: '#0f172a' }}>
+              Delete {deleteTarget.role === 'supervisor' ? 'Supervisor' : 'Contractor'}?
+            </h3>
+            <p style={{ margin: '0 0 0.75rem 0', fontSize: '0.88rem', color: '#475569', lineHeight: 1.5 }}>
+              Are you sure you want to delete{' '}
+              <strong style={{ color: '#0f172a' }}>
+                {deleteTarget.full_name || `${deleteTarget.first_name || ''} ${deleteTarget.last_name || ''}`.trim() || deleteTarget.username}
+              </strong>{' '}
+              (<code>@{deleteTarget.username}</code>)?
+            </p>
+            {Number(deleteTarget.store_issues_count || 0) > 0 && (
+              <div style={{
+                margin: '0 0 0.85rem 0',
+                padding: '0.65rem 0.85rem',
+                borderRadius: '8px',
+                backgroundColor: '#fff7ed',
+                border: '1px solid #fed7aa',
+                fontSize: '0.8rem',
+                color: '#c2410c',
+                textAlign: 'left',
+                display: 'flex',
+                gap: '0.5rem',
+                alignItems: 'center'
+              }}>
+                <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+                <span>
+                  This profile has <strong>{deleteTarget.store_issues_count}</strong> Store Daily Issue entry(ies) linked. Deleting this account will also remove its linked store issue records.
+                </span>
+              </div>
+            )}
+            {deleteError && (
+              <div style={{
+                margin: '0 0 0.85rem 0',
+                padding: '0.65rem 0.85rem',
+                borderRadius: '8px',
+                backgroundColor: '#fef2f2',
+                border: '1px solid #fecaca',
+                fontSize: '0.8rem',
+                color: '#dc2626',
+                textAlign: 'left',
+                display: 'flex',
+                gap: '0.5rem',
+                alignItems: 'center'
+              }}>
+                <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                <span>{deleteError}</span>
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', marginTop: '1rem' }}>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleting}
+                style={{
+                  padding: '0.55rem 1.1rem',
+                  borderRadius: '8px',
+                  border: '1px solid #cbd5e1',
+                  backgroundColor: '#ffffff',
+                  color: '#475569',
+                  fontWeight: 700,
+                  fontSize: '0.85rem',
+                  cursor: deleting ? 'not-allowed' : 'pointer'
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={deleting}
+                style={{
+                  padding: '0.55rem 1.25rem',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: '#dc2626',
+                  color: '#ffffff',
+                  fontWeight: 700,
+                  fontSize: '0.85rem',
+                  cursor: deleting ? 'not-allowed' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                <Trash2 size={14} />
+                {deleting ? 'Deleting...' : 'Yes, Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -24,6 +24,8 @@ export default function SupplierManagement() {
     state_name: '',
     cartage_gst_rate: '18.00',
     cartage_ledger_name: 'PUR. CARTAGE GST @ 18% -  3 %',
+    tally_ledger_name: '',
+    tally_short_code: '',
     address: '',
   });
 
@@ -68,6 +70,8 @@ export default function SupplierManagement() {
       state_name: '',
       cartage_gst_rate: '18.00',
       cartage_ledger_name: 'PUR. CARTAGE GST @ 18% -  3 %',
+      tally_ledger_name: '',
+      tally_short_code: '',
       address: '',
     });
     setErrors({});
@@ -83,6 +87,8 @@ export default function SupplierManagement() {
       state_name: sup.state_name || '',
       cartage_gst_rate: sup.cartage_gst_rate !== undefined ? String(sup.cartage_gst_rate) : '18.00',
       cartage_ledger_name: sup.cartage_ledger_name || 'PUR. CARTAGE GST @ 18% -  3 %',
+      tally_ledger_name: sup.tally_ledger_name || '',
+      tally_short_code: sup.tally_short_code || '',
       address: sup.address || '',
     });
     setErrors({});
@@ -243,6 +249,8 @@ export default function SupplierManagement() {
         gstin: form.gstin.trim().toUpperCase(),
         state_name: form.state_name.trim(),
         cartage_ledger_name: form.cartage_ledger_name.trim(),
+        tally_ledger_name: form.tally_ledger_name.trim() || null,
+        tally_short_code: form.tally_short_code.trim().toUpperCase() || null,
         address: form.address.trim(),
       };
 
@@ -555,6 +563,46 @@ export default function SupplierManagement() {
                 </div>
               )}
             </div>
+
+            <div className="form-group">
+              <label className="form-label" style={{ fontWeight: 700, color: '#1e3a8a' }}>Tally Short Code (Prefix)</label>
+              <input
+                type="text"
+                className="form-input"
+                placeholder="e.g. VP, MS (VP-001)"
+                style={{
+                  height: '42px',
+                  textTransform: 'uppercase',
+                  fontWeight: 700,
+                  borderColor: errors.tally_short_code ? '#dc2626' : '#93c5fd',
+                  backgroundColor: errors.tally_short_code ? '#fff5f5' : '#eff6ff'
+                }}
+                value={form.tally_short_code}
+                onChange={e => handleInputChange('tally_short_code', e.target.value.toUpperCase())}
+              />
+              {errors.tally_short_code && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#dc2626', fontSize: '0.78rem', marginTop: '4px' }}>
+                  <AlertCircle size={13} style={{ flexShrink: 0 }} />
+                  <span>{errors.tally_short_code}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="form-group">
+              <label className="form-label" style={{ fontWeight: 700, color: '#1e3a8a' }}>Tally Ledger Name (Exact)</label>
+              <input
+                type="text"
+                className="form-input"
+                placeholder="Defaults to Supplier Name if blank"
+                style={{
+                  height: '42px',
+                  borderColor: '#93c5fd',
+                  backgroundColor: '#eff6ff'
+                }}
+                value={form.tally_ledger_name}
+                onChange={e => handleInputChange('tally_ledger_name', e.target.value)}
+              />
+            </div>
           </div>
 
           <div className="form-group" style={{ marginBottom: '1.5rem' }}>
@@ -624,7 +672,14 @@ export default function SupplierManagement() {
                 <tbody>
                   {filteredSuppliers.map(sup => (
                     <tr key={sup.id}>
-                      <td style={{ fontWeight: 800, color: '#1e293b' }}>{sup.name}</td>
+                      <td style={{ fontWeight: 800, color: '#1e293b' }}>
+                        <span>{sup.name}</span>
+                        {sup.tally_short_code && (
+                          <span style={{ marginLeft: '6px', fontSize: '0.7rem', fontWeight: 800, color: '#1e40af', backgroundColor: '#dbeafe', padding: '1px 6px', borderRadius: '5px' }}>
+                            {sup.tally_short_code}
+                          </span>
+                        )}
+                      </td>
                       <td>
                         {sup.phone ? (
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>

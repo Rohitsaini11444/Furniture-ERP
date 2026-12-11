@@ -124,9 +124,9 @@ class UserAdmin(BaseUserAdmin):
 @admin.register(ProductionUnit)
 class ProductionUnitAdmin(BaseModelAdmin):
 
-    list_display = ['unit_code', 'name', 'location', 'capacity_pcs', 'is_active', 'created_at']
+    list_display = ['unit_code', 'name', 'tally_godown_name', 'location', 'capacity_pcs', 'is_active', 'created_at']
     list_filter = ['is_active']
-    search_fields = ['name', 'unit_code', 'location']
+    search_fields = ['name', 'unit_code', 'tally_godown_name', 'location']
 
 
 # ──────────────────────────────────── Finish Catalog ──────────────────────────────────────────
@@ -302,8 +302,8 @@ class SupplierPOItemInline(admin.TabularInline):
 
 @admin.register(Supplier)
 class SupplierAdmin(BaseModelAdmin):
-    list_display = ['name', 'phone', 'gstin', 'state_name', 'cartage_gst_rate', 'cartage_ledger_name', 'created_at']
-    search_fields = ['name', 'phone', 'gstin', 'state_name', 'address', 'cartage_ledger_name']
+    list_display = ['name', 'tally_short_code', 'tally_ledger_name', 'phone', 'gstin', 'state_name', 'cartage_gst_rate', 'created_at']
+    search_fields = ['name', 'tally_short_code', 'tally_ledger_name', 'phone', 'gstin', 'state_name', 'address', 'cartage_ledger_name']
 
 
 @admin.register(POExtensionLog)
@@ -473,9 +473,9 @@ class StoreItemCategoryAdmin(BaseModelAdmin):
 
 @admin.register(StoreItem)
 class StoreItemAdmin(BaseModelAdmin):
-    list_display = ['item_code', 'item_name', 'category', 'unit', 'base_rate', 'current_rate', 'default_status', 'reorder_level']
+    list_display = ['item_code', 'item_name', 'tally_item_name', 'tally_unit', 'category', 'unit', 'base_rate', 'current_rate', 'default_status', 'reorder_level']
     list_filter = ['category', 'default_status', 'is_active']
-    search_fields = ['item_code', 'item_name']
+    search_fields = ['item_code', 'item_name', 'tally_item_name']
 
 @admin.register(StoreItemRateHistory)
 class StoreItemRateHistoryAdmin(BaseModelAdmin):
@@ -491,9 +491,9 @@ class ContractorPersonAdmin(BaseModelAdmin):
 
 @admin.register(StoreMaterialIn)
 class StoreMaterialInAdmin(BaseModelAdmin):
-    list_display = ['voucher_no', 'inward_date', 'bill_no', 'supplier', 'item', 'qty', 'unit', 'bill_rate', 'total_amount']
-    list_filter = ['supplier', 'inward_date']
-    search_fields = ['voucher_no', 'bill_no', 'item__item_name']
+    list_display = ['voucher_no', 'inward_date', 'bill_no', 'bill_date', 'supplier', 'tally_po_no', 'tally_company', 'tally_exported', 'item', 'qty', 'unit', 'bill_rate', 'total_amount']
+    list_filter = ['supplier', 'inward_date', 'tally_company', 'tally_exported']
+    search_fields = ['voucher_no', 'bill_no', 'tally_po_no', 'tally_voucher_no', 'item__item_name']
 
 @admin.register(StoreDailyIssue)
 class StoreDailyIssueAdmin(BaseModelAdmin):
