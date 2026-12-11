@@ -27,6 +27,8 @@ from .views import (
     StoreBillingOverviewView, ContractorMonthlyMatrixView,
     StoreExcelImportView, StoreExportTemplateView,
     StoreExportSelectedView, StoreBulkDeleteView,
+    StoreTallyBillsPreviewView, StoreTallyExportXMLView,
+    StoreTallyMappingStatusView, StoreTallyMasterTemplateView, StoreTallyMasterImportView,
     DatabaseRelationshipsPDFView, AuditLogViewSet, HealthCheckView,
 )
 
@@ -110,6 +112,11 @@ urlpatterns = [
     path('store/export-template/', StoreExportTemplateView.as_view(), name='store-export-template'),
     path('store/export-selected/', StoreExportSelectedView.as_view(), name='store-export-selected'),
     path('store/bulk-delete/', StoreBulkDeleteView.as_view(), name='store-bulk-delete'),
+    path('store/tally/bills-preview/', StoreTallyBillsPreviewView.as_view(), name='store-tally-bills-preview'),
+    path('store/tally/export-material-in-xml/', StoreTallyExportXMLView.as_view(), name='store-tally-export-xml'),
+    path('store/tally/mapping-status/', StoreTallyMappingStatusView.as_view(), name='store-tally-mapping-status'),
+    path('store/tally/master-template/', StoreTallyMasterTemplateView.as_view(), name='store-tally-master-template'),
+    path('store/tally/import-masters/', StoreTallyMasterImportView.as_view(), name='store-tally-import-masters'),
     path('tools/database-relationships-pdf/', DatabaseRelationshipsPDFView.as_view(), name='database-relationships-pdf'),
 
     # Router URLs

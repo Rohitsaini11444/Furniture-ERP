@@ -15,6 +15,8 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
     weight: '',
     default_status: 'charge',
     reorder_level: '10.00',
+    tally_item_name: '',
+    tally_unit: '',
     remark: '',
   });
 
@@ -46,6 +48,8 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
         weight: item.weight || '',
         default_status: item.default_status || 'charge',
         reorder_level: item.reorder_level || '10.00',
+        tally_item_name: item.tally_item_name || '',
+        tally_unit: item.tally_unit || '',
         remark: item.remark || '',
       });
       setImagePreview(item.image || null);
@@ -64,6 +68,8 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
         weight: '',
         default_status: 'charge',
         reorder_level: '10.00',
+        tally_item_name: '',
+        tally_unit: '',
         remark: '',
       });
       setImageFile(null);
@@ -749,6 +755,61 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
                     <span>{formErrors.reorder_level}</span>
                   </div>
                 )}
+              </div>
+            </div>
+
+            <div style={{
+              backgroundColor: '#eff6ff',
+              border: '1px solid #bfdbfe',
+              borderRadius: '10px',
+              padding: '0.85rem 1rem',
+            }}>
+              <div style={{ fontSize: '0.8rem', fontWeight: 800, color: '#1e3a8a', marginBottom: '0.6rem' }}>
+                TallyPrime Sync Mapping (Optional if same as ERP)
+              </div>
+              <div className="simm-grid-2-eq">
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#1e3a8a', marginBottom: '4px' }}>
+                    Tally Stock Item Name
+                  </label>
+                  <input
+                    type="text"
+                    name="tally_item_name"
+                    value={formData.tally_item_name}
+                    onChange={handleChange}
+                    placeholder="Exact name in Tally (e.g. Bosch Gax Pad  6&quot;)"
+                    style={{
+                      width: '100%',
+                      padding: '0.55rem 0.75rem',
+                      borderRadius: '8px',
+                      border: '1px solid #93c5fd',
+                      backgroundColor: '#ffffff',
+                      fontSize: '0.85rem',
+                      boxSizing: 'border-box',
+                    }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#1e3a8a', marginBottom: '4px' }}>
+                    Tally Unit (UOM)
+                  </label>
+                  <input
+                    type="text"
+                    name="tally_unit"
+                    value={formData.tally_unit}
+                    onChange={handleChange}
+                    placeholder="e.g. No., Mtr, Kg., Ltr., Bundle"
+                    style={{
+                      width: '100%',
+                      padding: '0.55rem 0.75rem',
+                      borderRadius: '8px',
+                      border: '1px solid #93c5fd',
+                      backgroundColor: '#ffffff',
+                      fontSize: '0.85rem',
+                      boxSizing: 'border-box',
+                    }}
+                  />
+                </div>
               </div>
             </div>
 

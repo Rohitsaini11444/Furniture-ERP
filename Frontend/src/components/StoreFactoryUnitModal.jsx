@@ -8,6 +8,7 @@ export default function StoreFactoryUnitModal({ isOpen, onClose, unit = null, on
   const [formData, setFormData] = useState({
     name: '',
     unit_code: '',
+    tally_godown_name: '',
     location: '',
     capacity_pcs: 1000,
     is_active: true,
@@ -24,6 +25,7 @@ export default function StoreFactoryUnitModal({ isOpen, onClose, unit = null, on
         setFormData({
           name: unit.name || '',
           unit_code: unit.unit_code || '',
+          tally_godown_name: unit.tally_godown_name || '',
           location: unit.location || '',
           capacity_pcs: unit.capacity_pcs ?? 1000,
           is_active: unit.is_active ?? true,
@@ -33,6 +35,7 @@ export default function StoreFactoryUnitModal({ isOpen, onClose, unit = null, on
         setFormData({
           name: '',
           unit_code: '',
+          tally_godown_name: '',
           location: '',
           capacity_pcs: 1000,
           is_active: true,
@@ -123,6 +126,7 @@ export default function StoreFactoryUnitModal({ isOpen, onClose, unit = null, on
     const payload = {
       name: formData.name.trim(),
       unit_code: formData.unit_code.trim().toUpperCase(),
+      tally_godown_name: formData.tally_godown_name.trim() || null,
       location: formData.location.trim() || null,
       capacity_pcs: parseInt(formData.capacity_pcs, 10) || 0,
       is_active: formData.is_active,
@@ -325,6 +329,32 @@ export default function StoreFactoryUnitModal({ isOpen, onClose, unit = null, on
               )}
               <span style={{ fontSize: '0.75rem', color: '#94a3b8', marginTop: '4px', display: 'block' }}>
                 Unique identifier code used on store vouchers, daily issues, and inward receipts.
+              </span>
+            </div>
+
+            {/* Tally Godown Name */}
+            <div>
+              <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, color: '#1e3a8a', marginBottom: '6px' }}>
+                Tally Godown Name (Exact Match)
+              </label>
+              <input
+                type="text"
+                value={formData.tally_godown_name}
+                onChange={e => setFormData({ ...formData, tally_godown_name: e.target.value })}
+                placeholder="e.g. Unit # 01, Unit # 11"
+                style={{
+                  width: '100%',
+                  padding: '0.65rem 0.85rem',
+                  borderRadius: '8px',
+                  border: '1px solid #bfdbfe',
+                  backgroundColor: '#eff6ff',
+                  fontSize: '0.9rem',
+                  outline: 'none',
+                  boxSizing: 'border-box',
+                }}
+              />
+              <span style={{ fontSize: '0.73rem', color: '#64748b', marginTop: '3px', display: 'block' }}>
+                Must match Tally Godown name exactly (leave blank to use Factory Unit Name).
               </span>
             </div>
 

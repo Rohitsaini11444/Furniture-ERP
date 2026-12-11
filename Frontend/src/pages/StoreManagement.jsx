@@ -5,7 +5,7 @@ import {
   TrendingUp, TrendingDown, Users, FileText, Printer, CheckCircle, AlertTriangle,
   IndianRupee, Download, Eye, Layers, Shield, Tag, History, Edit, Trash2, ChevronRight, Package, Undo2,
   ShieldAlert, Check, XCircle, RotateCcw, Sparkles, ClipboardCheck, BarChart3, X, FileEdit,
-  Factory, MapPin, Gauge, LayoutGrid, List, Building2, ArrowRightLeft, Hammer, Briefcase
+  Factory, MapPin, Gauge, LayoutGrid, List, Building2, ArrowRightLeft, Hammer, Briefcase, FileCode
 } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
@@ -30,6 +30,7 @@ import StoreFactoryUnitModal from '../components/StoreFactoryUnitModal';
 import SupplierManagerModal from '../components/SupplierManagerModal';
 import StorePersonnelModal from '../components/StorePersonnelModal';
 import ContractorManagerModal from '../components/ContractorManagerModal';
+import StoreTallyExportModal from '../components/StoreTallyExportModal';
 
 const getStoreImageUrl = (img) => {
   if (!img) return null;
@@ -209,12 +210,16 @@ export default function StoreManagement() {
 
   // Supplier & Personnel Modals State
   const [isSupplierModalOpen, setIsSupplierModalOpen] = useState(false);
+  const [isTallyExportModalOpen, setIsTallyExportModalOpen] = useState(false);
   const [isContractorManagerModalOpen, setIsContractorManagerModalOpen] = useState(false);
   const [isPersonnelModalOpen, setIsPersonnelModalOpen] = useState(false);
   const [selectedPersonnelForEdit, setSelectedPersonnelForEdit] = useState(null);
   const [personnelModalRole, setPersonnelModalRole] = useState('contractor');
   const [personnelRoleFilter, setPersonnelRoleFilter] = useState('all'); // 'all' | 'contractor' | 'supervisor'
   const [supervisorsList, setSupervisorsList] = useState([]);
+  const [personnelToDelete, setPersonnelToDelete] = useState(null);
+  const [deletingPersonnel, setDeletingPersonnel] = useState(false);
+  const [personnelDeleteError, setPersonnelDeleteError] = useState(null);
 
   // Multi-Select Bulk Actions State
   const [selectionMode, setSelectionMode] = useState(false);
@@ -582,6 +587,29 @@ export default function StoreManagement() {
       alert(err.response?.data?.detail || err.response?.data?.error || 'Failed to delete factory unit.');
     } finally {
       setDeletingUnit(false);
+    }
+  };
+
+  // Contractor / Supervisor Delete Handlers
+  const handleDeletePersonnel = (person) => {
+    setPersonnelDeleteError(null);
+    setPersonnelToDelete(person);
+  };
+
+  const handleConfirmDeletePersonnel = async () => {
+    if (!personnelToDelete) return;
+    setDeletingPersonnel(true);
+    setPersonnelDeleteError(null);
+    try {
+      await api.delete(`/users/${personnelToDelete.id}/`);
+      setPersonnelToDelete(null);
+      fetchTabData('contractors', true);
+      fetchProductionUnits();
+    } catch (err) {
+      console.error('Failed to delete personnel:', err);
+      setPersonnelDeleteError(err.response?.data?.detail || err.response?.data?.error || 'Failed to delete staff profile.');
+    } finally {
+      setDeletingPersonnel(false);
     }
   };
 
@@ -2736,6 +2764,15 @@ export default function StoreManagement() {
                 onChange={(val) => setOrderMaterialIn(val)}
                 options={materialInOrderOptions}
               />
+              {(user?.role === 'admin' || user?.role === 'store_manager') && (
+                <button
+                  type="button"
+                  onClick={() => setIsTallyExportModalOpen(true)}
+                  style={{ padding: '0.5rem 0.95rem', borderRadius: '8px', border: '1px solid #1e3a8a', backgroundColor: '#eff6ff', color: '#1e3a8a', fontWeight: 700, fontSize: '0.84rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
+                >
+                  <FileCode size={16} /> Tally Sync / XML
+                </button>
+              )}
               <button
                 onClick={() => navigate('/store-management/material-in')}
                 style={{ padding: '0.5rem 1rem', borderRadius: '8px', border: 'none', backgroundColor: '#16a34a', color: '#ffffff', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
@@ -2752,6 +2789,7 @@ export default function StoreManagement() {
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Month</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Date</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Bill #</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Tally PO / Co.</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Supplier Name</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Item Code</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Item Name</th>
@@ -2759,6 +2797,7 @@ export default function StoreManagement() {
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#166534' }}>Unit</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#166534' }}>Bill Rate (₹)</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#166534' }}>Amount (₹)</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#166534' }}>Tally Sync</th>
                   {orderMaterialIn === 'draft' ? (
                     <>
                       <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#166534' }}>Status</th>
@@ -2773,10 +2812,10 @@ export default function StoreManagement() {
               </thead>
               <tbody>
                 {loading ? (
-                  <TableSkeleton rows={8} cols={orderMaterialIn === 'draft' ? 12 : (user?.role === 'admin' ? 11 : 10)} />
+                  <TableSkeleton rows={8} cols={orderMaterialIn === 'draft' ? 14 : (user?.role === 'admin' ? 13 : 12)} />
                 ) : displayMaterialIn.length === 0 ? (
                   <tr>
-                    <td colSpan={orderMaterialIn === 'draft' ? 12 : (user?.role === 'admin' ? 11 : 10)} style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
+                    <td colSpan={orderMaterialIn === 'draft' ? 14 : (user?.role === 'admin' ? 13 : 12)} style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
                       {orderMaterialIn === 'draft' ? 'No material inward drafts saved.' : 'No material inward records found.'}
                     </td>
                   </tr>
@@ -2805,6 +2844,18 @@ export default function StoreManagement() {
                     <td style={{ padding: '0.85rem 1rem', color: '#64748b' }}>{row.month_year || 'Jul-26'}</td>
                     <td style={{ padding: '0.85rem 1rem' }}>{row.inward_date}</td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 700, color: '#0f172a' }}>{row.bill_no}</td>
+                    <td style={{ padding: '0.85rem 1rem', fontSize: '0.78rem' }}>
+                      {row.tally_po_no ? (
+                        <div style={{ fontWeight: 700, color: '#1e293b' }}>{row.tally_po_no}</div>
+                      ) : (
+                        <span style={{ color: '#94a3b8' }}>—</span>
+                      )}
+                      {(row.computed_tally_company || row.tally_company) && (
+                        <span style={{ display: 'inline-block', marginTop: '2px', padding: '1px 6px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 800, backgroundColor: '#eff6ff', color: '#1d4ed8' }}>
+                          {row.computed_tally_company || row.tally_company}
+                        </span>
+                      )}
+                    </td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>{row.supplier_name}</td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 700, color: '#1e293b' }}>{row.item_code}</td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>{row.item_name}</td>
@@ -2813,6 +2864,19 @@ export default function StoreManagement() {
                     <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>₹ {parseFloat(row.bill_rate).toFixed(2)}</td>
                     <td style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#16a34a' }}>
                       ₹ {parseFloat(row.total_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </td>
+                    <td style={{ padding: '0.85rem 1rem', textAlign: 'center' }}>
+                      {row.isDraft ? (
+                        <span style={{ color: '#94a3b8', fontSize: '0.75rem' }}>Draft</span>
+                      ) : row.tally_exported ? (
+                        <span style={{ display: 'inline-block', padding: '3px 8px', borderRadius: '6px', backgroundColor: '#dbeafe', color: '#1e40af', fontWeight: 700, fontSize: '0.72rem' }}>
+                          ✓ {row.tally_voucher_no || row.computed_tally_voucher_no || 'Exported'}
+                        </span>
+                      ) : (
+                        <span style={{ display: 'inline-block', padding: '3px 8px', borderRadius: '6px', backgroundColor: '#fef3c7', color: '#92400e', fontWeight: 700, fontSize: '0.72rem' }}>
+                          Pending{row.computed_tally_voucher_no ? ` (${row.computed_tally_voucher_no})` : ''}
+                        </span>
+                      )}
                     </td>
                     {orderMaterialIn === 'draft' ? (
                       <>
@@ -3907,6 +3971,26 @@ export default function StoreManagement() {
                                 <FileText size={12} /> Bill
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePersonnel(c)}
+                              title={`Delete ${isContr ? 'Contractor' : 'Supervisor'}`}
+                              aria-label={`Delete ${c.full_name || c.username}`}
+                              style={{
+                                width: '28px',
+                                height: '28px',
+                                borderRadius: '6px',
+                                border: '1px solid #fecaca',
+                                backgroundColor: '#fef2f2',
+                                color: '#dc2626',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center'
+                              }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -3971,7 +4055,7 @@ export default function StoreManagement() {
                       )}
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: isContr ? '1fr 1fr' : '1fr', gap: '0.5rem' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: isContr ? '1fr 1fr auto' : '1fr auto', gap: '0.5rem' }}>
                       <button
                         type="button"
                         onClick={() => {
@@ -3992,6 +4076,15 @@ export default function StoreManagement() {
                           <FileText size={14} /> Bill
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePersonnel(c)}
+                        title={`Delete ${isContr ? 'Contractor' : 'Supervisor'}`}
+                        aria-label={`Delete ${c.full_name || c.username}`}
+                        style={{ padding: '0.5rem 0.7rem', borderRadius: '8px', border: '1px solid #fecaca', backgroundColor: '#fef2f2', color: '#dc2626', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                      >
+                        <Trash2 size={15} />
+                      </button>
                     </div>
                   </div>
                 );
@@ -4739,12 +4832,13 @@ export default function StoreManagement() {
         unitsList={productionUnits}
         supervisorsList={supervisorsList}
         onUpdated={() => {
-          fetchTabData('contractors', true);
-          api.get('/users/', { params: { nopage: true } })
-            .then(r => {
-              const staff = (r.data.results || r.data || []).filter(u => u.role === 'contractor' || u.role === 'supervisor');
-              setContractors(staff.filter(u => u.role === 'contractor'));
-            });
+          fetchProductionUnits();
+          if (activeTab === 'contractors') {
+            fetchTabData('contractors', true);
+          } else {
+            api.get('/users/', { params: { role: 'contractor', nopage: true } })
+              .then(r => setContractors(r.data.results || r.data || []));
+          }
         }}
       />
 
@@ -4784,6 +4878,15 @@ export default function StoreManagement() {
         unit={selectedUnitForEdit}
         onSuccess={() => {
           fetchProductionUnits();
+        }}
+      />
+
+      <StoreTallyExportModal
+        isOpen={isTallyExportModalOpen}
+        onClose={() => setIsTallyExportModalOpen(false)}
+        onSynced={() => {
+          fetchTabData('material-in', true);
+          fetchBaselineData();
         }}
       />
 
@@ -4889,6 +4992,59 @@ export default function StoreManagement() {
                 style={{ padding: '0.55rem 1.25rem', borderRadius: '8px', border: 'none', backgroundColor: '#dc2626', color: '#ffffff', fontWeight: 700, fontSize: '0.85rem', cursor: deletingUnit ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
               >
                 {deletingUnit ? 'Deleting...' : 'Yes, Delete Unit'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Contractor / Supervisor Delete Confirm Modal */}
+      {personnelToDelete && (
+        <div className="modal-overlay" style={{ zIndex: 999999 }} onClick={() => !deletingPersonnel && setPersonnelToDelete(null)}>
+          <div className="modal-content" style={{ maxWidth: '440px', borderRadius: '16px', padding: '1.5rem', textAlign: 'center' }} onClick={e => e.stopPropagation()}>
+            <div style={{ width: '52px', height: '52px', borderRadius: '50%', backgroundColor: '#fef2f2', color: '#dc2626', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1rem auto' }}>
+              <Trash2 size={26} />
+            </div>
+            <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '1.2rem', fontWeight: 800, color: '#0f172a' }}>
+              Delete {personnelToDelete.role === 'supervisor' ? 'Supervisor' : 'Contractor'}?
+            </h3>
+            <p style={{ margin: '0 0 0.75rem 0', fontSize: '0.88rem', color: '#475569', lineHeight: 1.5 }}>
+              Are you sure you want to delete{' '}
+              <strong style={{ color: '#0f172a' }}>
+                {personnelToDelete.full_name || `${personnelToDelete.first_name || ''} ${personnelToDelete.last_name || ''}`.trim() || personnelToDelete.username}
+              </strong>{' '}
+              (<code>@{personnelToDelete.username}</code>)?
+            </p>
+            {Number(personnelToDelete.store_issues_count || 0) > 0 && (
+              <div style={{ margin: '0 0 1rem 0', padding: '0.65rem 0.85rem', borderRadius: '8px', backgroundColor: '#fff7ed', border: '1px solid #ffedd5', fontSize: '0.8rem', color: '#c2410c', textAlign: 'left', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+                <span>
+                  This profile has <strong>{personnelToDelete.store_issues_count}</strong> Store Daily Issue entry(ies) linked. Deleting this account will also remove its linked store issue records.
+                </span>
+              </div>
+            )}
+            {personnelDeleteError && (
+              <div style={{ margin: '0 0 1rem 0', padding: '0.65rem 0.85rem', borderRadius: '8px', backgroundColor: '#fef2f2', border: '1px solid #fecaca', fontSize: '0.8rem', color: '#dc2626', textAlign: 'left' }}>
+                {personnelDeleteError}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', marginTop: '1rem' }}>
+              <button
+                type="button"
+                onClick={() => setPersonnelToDelete(null)}
+                disabled={deletingPersonnel}
+                style={{ padding: '0.55rem 1.1rem', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#475569', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeletePersonnel}
+                disabled={deletingPersonnel}
+                style={{ padding: '0.55rem 1.25rem', borderRadius: '8px', border: 'none', backgroundColor: '#dc2626', color: '#ffffff', fontWeight: 700, fontSize: '0.85rem', cursor: deletingPersonnel ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
+              >
+                <Trash2 size={14} />
+                {deletingPersonnel ? 'Deleting...' : 'Yes, Delete'}
               </button>
             </div>
           </div>

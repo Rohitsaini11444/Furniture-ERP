@@ -37,6 +37,8 @@ export default function StoreItemMasterPage() {
     weight: '',
     default_status: 'charge',
     reorder_level: '10.00',
+    tally_item_name: '',
+    tally_unit: '',
     remark: '',
   });
 
@@ -132,6 +134,8 @@ export default function StoreItemMasterPage() {
             weight: item.weight || '',
             default_status: item.default_status || 'charge',
             reorder_level: item.reorder_level || '10.00',
+            tally_item_name: item.tally_item_name || '',
+            tally_unit: item.tally_unit || '',
             remark: item.remark || '',
           });
           setImagePreview(item.image || null);
@@ -952,6 +956,63 @@ export default function StoreItemMasterPage() {
                     <span>{formErrors.weight}</span>
                   </div>
                 )}
+              </div>
+
+              {/* TallyPrime Sync Mapping */}
+              <div style={{
+                gridColumn: '1 / -1',
+                backgroundColor: '#eff6ff',
+                border: '1px solid #bfdbfe',
+                borderRadius: '12px',
+                padding: '0.95rem 1.1rem',
+              }}>
+                <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#1e3a8a', marginBottom: '0.65rem' }}>
+                  TallyPrime Sync Mapping (Exact Match in Tally)
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
+                  <div>
+                    <label style={{ display: 'block', fontWeight: 700, fontSize: '0.82rem', color: '#1e3a8a', marginBottom: '0.35rem' }}>
+                      Tally Stock Item Name
+                    </label>
+                    <input
+                      type="text"
+                      name="tally_item_name"
+                      value={formData.tally_item_name}
+                      onChange={handleChange}
+                      placeholder="Exact Stock Item name in Tally"
+                      style={{
+                        width: '100%',
+                        padding: '0.6rem 0.8rem',
+                        borderRadius: '8px',
+                        border: '1px solid #93c5fd',
+                        backgroundColor: '#ffffff',
+                        fontSize: '0.88rem',
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontWeight: 700, fontSize: '0.82rem', color: '#1e3a8a', marginBottom: '0.35rem' }}>
+                      Tally Unit (UOM)
+                    </label>
+                    <input
+                      type="text"
+                      name="tally_unit"
+                      value={formData.tally_unit}
+                      onChange={handleChange}
+                      placeholder="e.g. No., Mtr, Kg., Ltr., Bundle"
+                      style={{
+                        width: '100%',
+                        padding: '0.6rem 0.8rem',
+                        borderRadius: '8px',
+                        border: '1px solid #93c5fd',
+                        backgroundColor: '#ffffff',
+                        fontSize: '0.88rem',
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                  </div>
+                </div>
               </div>
 
               {/* Remarks */}

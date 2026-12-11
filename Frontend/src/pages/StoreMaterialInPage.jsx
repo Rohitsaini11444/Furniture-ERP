@@ -18,8 +18,17 @@ const createEmptyRow = (defaultUnit = 'pcs') => ({
   unit: defaultUnit,
   bill_rate: '',
   total_amount: '',
+  tally_po_no: '',
   remark: ''
 });
+
+const inferTallyCompanyFromPO = (poNo) => {
+  if (!poNo) return '';
+  const upper = String(poNo).trim().toUpperCase();
+  if (/(?:^|[/\-_\s])PEPL(?:[/\-_\s\d]|$)/.test(upper)) return 'PEPL (Str)';
+  if (/(?:^|[/\-_\s])PE(?:[/\-_\s\d]|$)/.test(upper)) return 'PE (Str)';
+  return '';
+};
 
 export default function StoreMaterialInPage() {
   const navigate = useNavigate();
@@ -33,13 +42,16 @@ export default function StoreMaterialInPage() {
   const [formData, setFormData] = useState({
     voucher_no: `ST-IN-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
     inward_date: new Date().toISOString().split('T')[0],
+    bill_date: new Date().toISOString().split('T')[0],
     month_year: '',
     bill_no: '',
     supplier: '',
     production_unit: '',
+    tally_company: '',
     remark: '',
     items: [createEmptyRow()]
   });
+  const [billDateTouched, setBillDateTouched] = useState(false);
 
   const [formErrors, setFormErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
@@ -120,7 +132,7 @@ export default function StoreMaterialInPage() {
   // Load items, suppliers, production units (ordered oldest-first)
   useEffect(() => {
     Promise.allSettled([
-      api.get('/store/items/', { params: { nopage: true } }),
+      api.get('/store/items/', { params: { nopage: true, compact: true } }),
       api.get('/suppliers/', { params: { nopage: true } }),
       api.get('/production-units/', { params: { nopage: true, ordering: 'created_at' } })
     ])
@@ -177,12 +189,30 @@ export default function StoreMaterialInPage() {
 
   const handleHeaderFieldChange = (field, value) => {
     setIsDirty(true);
-    setFormData(prev => ({ ...prev, [field]: value }));
+    if (field === 'bill_date') {
+      setBillDateTouched(true);
+    }
+    setFormData(prev => {
+      const next = { ...prev, [field]: value };
+      if (field === 'inward_date' && !billDateTouched) {
+        next.bill_date = value;
+      }
+      return next;
+    });
     if (formErrors[field]) {
       setFormErrors(prev => ({ ...prev, [field]: null }));
     }
     if (error) setError(null);
   };
+
+  const detectedPoCompanies = useMemo(() => {
+    const found = new Set();
+    (formData.items || []).forEach(r => {
+      const c = inferTallyCompanyFromPO(r.tally_po_no);
+      if (c) found.add(c);
+    });
+    return Array.from(found);
+  }, [formData.items]);
 
   // Row item selection
   const handleRowItemChange = (idx, val, selectedObj) => {
@@ -392,14 +422,17 @@ export default function StoreMaterialInPage() {
       voucher_no: formData.voucher_no,
       bill_no: formData.bill_no.trim(),
       inward_date: formData.inward_date,
+      bill_date: formData.bill_date || formData.inward_date,
       supplier: formData.supplier,
       production_unit: formData.production_unit,
+      tally_company: detectedPoCompanies.length === 1 ? detectedPoCompanies[0] : (formData.tally_company || ''),
       remark: formData.remark,
       items: formData.items.map(r => ({
         item: r.item,
         qty: parseFloat(r.qty),
         unit: r.unit || 'pcs',
         bill_rate: parseFloat(r.bill_rate),
+        tally_po_no: (r.tally_po_no || '').trim(),
         remark: r.remark || ''
       }))
     };
@@ -616,7 +649,7 @@ export default function StoreMaterialInPage() {
               {/* Inward Date */}
               <div>
                 <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, color: formErrors.inward_date ? '#dc2626' : '#334155', marginBottom: '6px' }}>
-                  Invoice / Inward Date *
+                  Store Inward Date *
                 </label>
                 <input
                   type="date"
@@ -637,6 +670,27 @@ export default function StoreMaterialInPage() {
                     <AlertCircle size={13} /> <span>{formErrors.inward_date}</span>
                   </div>
                 )}
+              </div>
+
+              {/* Supplier Bill Date */}
+              <div>
+                <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, color: formErrors.bill_date ? '#dc2626' : '#334155', marginBottom: '6px' }}>
+                  Supplier Bill Date
+                </label>
+                <input
+                  type="date"
+                  value={formData.bill_date || formData.inward_date}
+                  onChange={(e) => handleHeaderFieldChange('bill_date', e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '0.65rem 0.85rem',
+                    borderRadius: '8px',
+                    border: `1.5px solid ${formErrors.bill_date ? '#dc2626' : '#cbd5e1'}`,
+                    backgroundColor: formErrors.bill_date ? '#fff5f5' : '#ffffff',
+                    fontWeight: 600,
+                    boxSizing: 'border-box'
+                  }}
+                />
               </div>
 
               {/* Supplier Selection */}
@@ -720,6 +774,40 @@ export default function StoreMaterialInPage() {
                 {formErrors.production_unit && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#dc2626', fontSize: '0.76rem', marginTop: '4px' }}>
                     <AlertCircle size={13} /> <span>{formErrors.production_unit}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Tally Company (Auto from PO or Manual Fallback) */}
+              <div>
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.85rem', fontWeight: 700, color: '#1e3a8a', marginBottom: '6px' }}>
+                  <span>Tally Company</span>
+                  <span style={{ fontSize: '0.7rem', backgroundColor: detectedPoCompanies.length === 1 ? '#dbeafe' : '#f1f5f9', color: detectedPoCompanies.length === 1 ? '#1e40af' : '#64748b', padding: '1px 6px', borderRadius: '4px' }}>
+                    {detectedPoCompanies.length === 1 ? 'Auto from PO' : (detectedPoCompanies.length > 1 ? 'Conflict in POs!' : 'Auto / Optional')}
+                  </span>
+                </label>
+                <select
+                  value={detectedPoCompanies.length === 1 ? detectedPoCompanies[0] : (formData.tally_company || '')}
+                  disabled={detectedPoCompanies.length === 1}
+                  onChange={(e) => handleHeaderFieldChange('tally_company', e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '0.65rem 0.85rem',
+                    borderRadius: '8px',
+                    border: `1.5px solid ${detectedPoCompanies.length > 1 ? '#dc2626' : '#bfdbfe'}`,
+                    backgroundColor: detectedPoCompanies.length === 1 ? '#eff6ff' : '#ffffff',
+                    color: '#1e3a8a',
+                    fontWeight: 700,
+                    boxSizing: 'border-box'
+                  }}
+                >
+                  <option value="">Auto-detect from PO (or select)</option>
+                  <option value="PEPL (Str)">PEPL (Str)</option>
+                  <option value="PE (Str)">PE (Str)</option>
+                </select>
+                {detectedPoCompanies.length > 1 && (
+                  <div style={{ color: '#dc2626', fontSize: '0.75rem', marginTop: '4px', fontWeight: 600 }}>
+                    Cannot mix PEPL and PE POs in a single Tally voucher.
                   </div>
                 )}
               </div>
@@ -831,8 +919,9 @@ export default function StoreMaterialInPage() {
                 <thead style={{ backgroundColor: '#f1f5f9', borderBottom: '1px solid #e2e8f0', color: '#334155' }}>
                   <tr>
                     <th style={{ width: '40px', padding: '0.75rem 0.5rem', textAlign: 'center', fontWeight: 700, fontSize: '0.8rem' }}>#</th>
-                    <th style={{ minWidth: '360px', padding: '0.75rem 0.75rem', textAlign: 'left', fontWeight: 700, fontSize: '0.8rem' }}>Store Item *</th>
-                    <th style={{ width: '130px', padding: '0.75rem 0.75rem', textAlign: 'left', fontWeight: 700, fontSize: '0.8rem' }}>Quantity *</th>
+                    <th style={{ minWidth: '300px', padding: '0.75rem 0.75rem', textAlign: 'left', fontWeight: 700, fontSize: '0.8rem' }}>Store Item *</th>
+                    <th style={{ minWidth: '185px', padding: '0.75rem 0.75rem', textAlign: 'left', fontWeight: 700, fontSize: '0.8rem' }}>Tally PO No. (Opt)</th>
+                    <th style={{ width: '115px', padding: '0.75rem 0.75rem', textAlign: 'left', fontWeight: 700, fontSize: '0.8rem' }}>Quantity *</th>
                     <th style={{ width: '80px', padding: '0.75rem 0.5rem', textAlign: 'center', fontWeight: 700, fontSize: '0.8rem' }}>Unit</th>
                     <th style={{ width: '150px', padding: '0.75rem 0.75rem', textAlign: 'left', fontWeight: 700, fontSize: '0.8rem' }}>Bill Rate (₹) *</th>
                     <th style={{ width: '150px', padding: '0.75rem 0.75rem', textAlign: 'right', fontWeight: 700, fontSize: '0.8rem' }}>Line Total (₹)</th>
@@ -877,6 +966,31 @@ export default function StoreMaterialInPage() {
                               <span>Code: <strong>{selectedItemObj.item_code}</strong></span>
                               {selectedItemObj.category_name && <span>• {selectedItemObj.category_name}</span>}
                               {selectedItemObj.current_rate && <span>• Master Rate: ₹{selectedItemObj.current_rate}</span>}
+                            </div>
+                          )}
+                        </td>
+
+                        {/* Tally PO No. */}
+                        <td style={{ padding: '0.65rem 0.75rem' }}>
+                          <input
+                            type="text"
+                            value={row.tally_po_no || ''}
+                            onChange={(e) => handleRowFieldChange(idx, 'tally_po_no', e.target.value)}
+                            placeholder="MPO/26-27/PEPL-..."
+                            style={{
+                              width: '100%',
+                              padding: '0.55rem 0.65rem',
+                              borderRadius: '7px',
+                              border: '1px solid #cbd5e1',
+                              backgroundColor: '#ffffff',
+                              fontWeight: 600,
+                              fontSize: '0.8rem',
+                              boxSizing: 'border-box'
+                            }}
+                          />
+                          {row.tally_po_no && inferTallyCompanyFromPO(row.tally_po_no) && (
+                            <div style={{ fontSize: '0.7rem', color: '#1d4ed8', fontWeight: 700, marginTop: '2px' }}>
+                              → {inferTallyCompanyFromPO(row.tally_po_no)}
                             </div>
                           )}
                         </td>

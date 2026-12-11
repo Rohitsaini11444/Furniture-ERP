@@ -439,6 +439,9 @@ export function SearchableSelect({
                   const code = typeof opt === 'object' ? (opt[codeKey] || opt.item_code || opt.sample_id || opt.style_no || opt.code || '') : '';
                   const title = typeof opt === 'object' ? (opt[titleKey] || opt.item_name || opt.product_name || opt.name || opt.label || opt.full_name || opt.username || '') : String(opt);
                   const unit = typeof opt === 'object' ? (opt.unit || '') : '';
+                  const itemRate = typeof opt === 'object' && (opt.current_rate !== undefined || opt.base_rate !== undefined)
+                    ? (opt.current_rate ?? opt.base_rate)
+                    : null;
                   const unitStock = typeof opt === 'object' && opt.unit_balance_stock_qty !== undefined && opt.unit_balance_stock_qty !== null
                     ? opt.unit_balance_stock_qty
                     : null;
@@ -482,9 +485,12 @@ export function SearchableSelect({
                               {title}
                             </span>
                           </div>
-                          {(unit || (stockQty !== null && stockQty !== undefined)) && (
+                          {(unit || (stockQty !== null && stockQty !== undefined) || itemRate !== null) && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.75rem', color: '#64748b', marginTop: '2px', flexWrap: 'wrap' }}>
                               {unit && <span>Unit: <strong>{unit}</strong></span>}
+                              {stockQty === null && itemRate !== null && itemRate !== '' && (
+                                <span>Rate: <strong style={{ color: '#0f172a' }}>₹{Number(itemRate).toFixed(2)}</strong></span>
+                              )}
                               {unitStock !== null && totalStock !== null && parseFloat(unitStock) !== parseFloat(totalStock) ? (
                                 <span style={{ fontSize: '0.75rem' }}>
                                   <strong style={{ color: parseFloat(unitStock) <= 0 ? '#dc2626' : '#16a34a' }}>

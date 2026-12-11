@@ -1483,6 +1483,489 @@ class StoreManagementEnhancementsTests(APITestCase):
         wb_mat = openpyxl.load_workbook(io.BytesIO(mat_xlsx.content))
         self.assertIn('Contractor Bill Matrix', wb_mat.sheetnames)
 
+    def test_contractor_and_supplier_deletion_guards(self):
+        """
+        Verify:
+        1. Store Manager / Admin can delete contractor & supervisor users, but cannot self-delete or delete Admin users.
+        2. Admin can delete unlinked suppliers, and linked ProtectedError suppliers return HTTP 400 cleanly.
+        """
+        from erp.models import SupplierPO
+
+        # Store manager cannot delete self or admin
+        self.client.force_authenticate(user=self.store_manager)
+        self_del = self.client.delete(reverse('user-detail', args=[self.store_manager.id]))
+        self.assertEqual(self_del.status_code, status.HTTP_400_BAD_REQUEST)
+
+        admin_del = self.client.delete(reverse('user-detail', args=[self.admin.id]))
+        self.assertEqual(admin_del.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Store manager can delete a contractor
+        contr_del = self.client.delete(reverse('user-detail', args=[self.contractor.id]))
+        self.assertEqual(contr_del.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(User.objects.filter(id=self.contractor.id).exists())
+
+        # Store manager cannot delete a supplier
+        sup_forbidden = self.client.delete(reverse('supplier-detail', args=[self.supplier.id]))
+        self.assertEqual(sup_forbidden.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Admin gets 400 on ProtectedError when deleting supplier linked to a SupplierPO
+        protected_sup = Supplier.objects.create(name='Protected Timber Co')
+        SupplierPO.objects.create(
+            po_number='PO-PROT-001',
+            po_date='2026-12-01',
+            supplier=protected_sup,
+        )
+        self.client.force_authenticate(user=self.admin)
+        prot_res = self.client.delete(reverse('supplier-detail', args=[protected_sup.id]))
+        self.assertEqual(prot_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('Cannot delete supplier', prot_res.data['detail'])
+
+        # Admin can delete an unlinked supplier
+        unlinked_sup = Supplier.objects.create(name='Temp Test Supplier')
+        ok_res = self.client.delete(reverse('supplier-detail', args=[unlinked_sup.id]))
+        self.assertEqual(ok_res.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(Supplier.objects.filter(id=unlinked_sup.id).exists())
+
+
+class TallyMaterialInSyncTests(APITestCase):
+    """
+    Phase 1A TallyPrime 7.2 Store Material In Integration Tests:
+    - Auto company detection from Tally PO No. (PEPL (Str) vs PE (Str))
+    - Option B unique voucher numbering with Supplier Short Code (VP-001 vs MS-001)
+    - Multi-item / multi-PO bill grouping into single Purchase XML voucher
+    - Pre-flight validation guards (missing short code, unmapped 'pcs' unit, duplicate voucher, mixed POs)
+    - Native Tally XML master sync (with &#4; control char sanitization) & Excel mapping workbook sync
+    """
+
+    def setUp(self):
+        self.store_manager = User.objects.create_user(
+            username='store_mgr_tally',
+            password='testpassword123',
+            role=RoleChoices.STORE_MANAGER,
+        )
+        self.client.force_authenticate(user=self.store_manager)
+
+        self.unit11 = ProductionUnit.objects.create(
+            name='Unit 11',
+            unit_code='U11',
+            tally_godown_name='Unit # 11',
+        )
+        self.unit5 = ProductionUnit.objects.create(
+            name='Unit 5',
+            unit_code='U5',
+            tally_godown_name='Unit # 05',
+        )
+
+        self.cat = StoreItemCategory.objects.create(name='Packaging & Foam', code='PKG_FOAM')
+        self.item_corner = StoreItem.objects.create(
+            item_code='PKG-001',
+            item_name='Foam Corner 25mm 5x5x5',
+            tally_item_name='Foam Corner 25mm 5x5x5',
+            category=self.cat,
+            unit='pcs',
+            tally_unit='No.',
+            base_rate=Decimal('6.00'),
+            current_rate=Decimal('6.00'),
+        )
+        self.item_sofa = StoreItem.objects.create(
+            item_code='PKG-002',
+            item_name='Foam Sofa 30mm (150x125x125)',
+            tally_item_name='Foam Sofa 30mm (150x125x125)',
+            category=self.cat,
+            unit='pcs',
+            tally_unit='No.',
+            base_rate=Decimal('16.80'),
+            current_rate=Decimal('16.80'),
+        )
+        self.item_unmapped_unit = StoreItem.objects.create(
+            item_code='RAW-UNM',
+            item_name='Unmapped Hardware Screw',
+            category=self.cat,
+            unit='pcs',
+            base_rate=Decimal('2.00'),
+            current_rate=Decimal('2.00'),
+        )
+
+        self.sup_abhinandan = Supplier.objects.create(
+            name='Abhinandan Packers',
+            tally_ledger_name='ABHINANDAN PACKERS & MOVERS',
+            tally_short_code='APM',
+            state_name='Rajasthan',
+            address='S1 -41,42 RIICO COMPLEX SITAPURA',
+        )
+        self.sup_vp = Supplier.objects.create(
+            name='Vinod Packaging Pvt Ltd',
+            tally_ledger_name='VINOD PACKAGING PVT LTD',
+            tally_short_code='VP',
+            state_name='Rajasthan',
+        )
+        self.sup_ms = Supplier.objects.create(
+            name='Morraco Suppliers',
+            tally_ledger_name='MORRACO SUPPLIERS',
+            tally_short_code='MS',
+            state_name='Rajasthan',
+        )
+        self.sup_no_code = Supplier.objects.create(
+            name='Local Cash Vendor',
+            state_name='Rajasthan',
+        )
+
+    def test_po_company_inference_and_supplier_short_code_uniqueness(self):
+        self.assertEqual(StoreMaterialIn.infer_tally_company_from_po('MPO/26-27/PEPL-02082'), 'PEPL (Str)')
+        self.assertEqual(StoreMaterialIn.infer_tally_company_from_po('MPO/26-27/PE-01859'), 'PE (Str)')
+        self.assertIsNone(StoreMaterialIn.infer_tally_company_from_po('LOCAL-PO-99'))
+
+        # Duplicate short code across suppliers must be rejected by serializer
+        dup_res = self.client.post(reverse('supplier-list'), {
+            'name': 'Another VP Supplier',
+            'tally_short_code': 'vp',
+        }, format='json')
+        self.assertEqual(dup_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('tally_short_code', dup_res.data)
+
+    def test_bulk_inward_multi_po_and_tally_xml_export(self):
+        import xml.etree.ElementTree as ET
+
+        # Conflicting PEPL + PE POs in one bulk inward bill must fail cleanly
+        conflict_res = self.client.post('/api/store/material-in/bulk-inward/', {
+            'bill_no': '999',
+            'inward_date': '2026-12-10',
+            'bill_date': '2026-12-04',
+            'supplier': str(self.sup_abhinandan.id),
+            'production_unit': str(self.unit11.id),
+            'items': [
+                {'item': str(self.item_corner.id), 'qty': 10, 'bill_rate': 6.00, 'tally_po_no': 'MPO/26-27/PEPL-02082'},
+                {'item': str(self.item_sofa.id), 'qty': 5, 'bill_rate': 16.80, 'tally_po_no': 'MPO/26-27/PE-01859'},
+            ],
+        }, format='json')
+        self.assertEqual(conflict_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Valid multi-item, multi-PO PEPL bill (matching Abhinandan Packers sample)
+        create_res = self.client.post('/api/store/material-in/bulk-inward/', {
+            'bill_no': '5225',
+            'inward_date': '2026-12-10',
+            'bill_date': '2026-12-04',
+            'supplier': str(self.sup_abhinandan.id),
+            'production_unit': str(self.unit11.id),
+            'remark': 'Received against 2 POs',
+            'items': [
+                {'item': str(self.item_corner.id), 'qty': 2100, 'bill_rate': 6.00, 'tally_po_no': 'MPO/26-27/PEPL-02082', 'tally_po_due_date': '2026-11-30'},
+                {'item': str(self.item_sofa.id), 'qty': 230, 'bill_rate': 16.80, 'tally_po_no': 'MPO/26-27/PEPL-02075', 'tally_po_due_date': '2026-11-26'},
+            ],
+        }, format='json')
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(create_res.data['count'], 2)
+
+        # Preview bills for PEPL (Str)
+        prev_res = self.client.get(reverse('store-tally-bills-preview'), {'company': 'PEPL (Str)', 'status': 'pending'})
+        self.assertEqual(prev_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(prev_res.data['summary']['ready_count'], 1)
+        bill = prev_res.data['bills'][0]
+        self.assertEqual(bill['tally_voucher_no'], 'APM-5225')
+        self.assertEqual(bill['bill_no'], '5225')
+        self.assertEqual(bill['bill_date'], '2026-12-04')
+        self.assertEqual(bill['resolved_company'], 'PEPL (Str)')
+        self.assertEqual(bill['total_amount'], 16464.0)
+
+        # Export XML
+        exp_res = self.client.post(reverse('store-tally-export-xml'), {
+            'company': 'PEPL (Str)',
+            'bill_keys': [bill['bill_key']],
+            'mark_exported': True,
+        }, format='json')
+        self.assertEqual(exp_res.status_code, status.HTTP_200_OK)
+        self.assertIn('application/xml', exp_res['Content-Type'])
+
+        # Parse generated XML and assert exact TallyPrime 7.2 fields + Debit==Credit balance
+        root = ET.fromstring(exp_res.content.decode('utf-8'))
+        self.assertEqual(root.findtext('.//SVCURRENTCOMPANY'), 'PEPL (Str)')
+        vouchers = root.findall('.//VOUCHER')
+        self.assertEqual(len(vouchers), 1)
+        vch = vouchers[0]
+        self.assertEqual(vch.attrib.get('VCHTYPE'), 'Purchase')
+        self.assertEqual(vch.findtext('DATE'), '20261210')
+        self.assertEqual(vch.findtext('REFERENCEDATE'), '20261204')
+        self.assertEqual(vch.findtext('VOUCHERNUMBER'), 'APM-5225')
+        self.assertEqual(vch.findtext('REFERENCE'), '5225')
+        self.assertEqual(vch.findtext('PARTYLEDGERNAME'), 'ABHINANDAN PACKERS & MOVERS')
+
+        inv_entries = vch.findall('ALLINVENTORYENTRIES.LIST')
+        self.assertEqual(len(inv_entries), 2)
+        self.assertEqual(inv_entries[0].findtext('STOCKITEMNAME'), 'Foam Corner 25mm 5x5x5')
+        self.assertEqual(inv_entries[0].findtext('.//GODOWNNAME'), 'Unit # 11')
+        self.assertEqual(inv_entries[0].findtext('.//ORDERNO'), 'MPO/26-27/PEPL-02082')
+        self.assertEqual(inv_entries[0].findtext('.//ORDERDUEDATE'), '30-Nov-26')
+        self.assertEqual(inv_entries[0].findtext('.//ACCOUNTINGALLOCATIONS.LIST/LEDGERNAME'), 'Purchase')
+        self.assertEqual(inv_entries[0].findtext('AMOUNT'), '-12600.00')
+        self.assertEqual(inv_entries[1].findtext('.//ORDERNO'), 'MPO/26-27/PEPL-02075')
+        self.assertEqual(inv_entries[1].findtext('AMOUNT'), '-3864.00')
+
+        party_ledger = vch.find('LEDGERENTRIES.LIST')
+        self.assertEqual(party_ledger.findtext('AMOUNT'), '16464.00')
+        self.assertEqual(party_ledger.findtext('.//BILLALLOCATIONS.LIST/NAME'), '5225')
+
+        # Rows in DB must now be marked exported
+        self.assertEqual(StoreMaterialIn.objects.filter(bill_no='5225', tally_exported=True).count(), 2)
+
+    def test_same_bill_number_across_two_suppliers_and_validation_guards(self):
+        import xml.etree.ElementTree as ET
+
+        # Two different suppliers both have bill_no = '001' for PE (Str)
+        StoreMaterialIn.objects.create(
+            voucher_no='ST-VP-001',
+            inward_date='2026-12-11',
+            bill_no='001',
+            supplier=self.sup_vp,
+            item=self.item_corner,
+            qty=Decimal('10.000'),
+            unit='pcs',
+            bill_rate=Decimal('6.00'),
+            total_amount=Decimal('60.00'),
+            production_unit=self.unit5,
+            tally_po_no='MPO/26-27/PE-01859',
+        )
+        StoreMaterialIn.objects.create(
+            voucher_no='ST-MS-001',
+            inward_date='2026-12-11',
+            bill_no='001',
+            supplier=self.sup_ms,
+            item=self.item_corner,
+            qty=Decimal('20.000'),
+            unit='pcs',
+            bill_rate=Decimal('6.00'),
+            total_amount=Decimal('120.00'),
+            production_unit=self.unit5,
+            tally_po_no='MPO/26-27/PE-01860',
+        )
+
+        # Invalid bill: supplier without short code + unmapped 'pcs' unit
+        StoreMaterialIn.objects.create(
+            voucher_no='ST-BAD-001',
+            inward_date='2026-12-11',
+            bill_no='777',
+            supplier=self.sup_no_code,
+            item=self.item_unmapped_unit,
+            qty=Decimal('5.000'),
+            unit='pcs',
+            bill_rate=Decimal('2.00'),
+            total_amount=Decimal('10.00'),
+            production_unit=self.unit5,
+            tally_po_no='MPO/26-27/PE-01861',
+        )
+
+        prev_res = self.client.get(reverse('store-tally-bills-preview'), {'company': 'PE (Str)', 'status': 'pending'})
+        self.assertEqual(prev_res.status_code, status.HTTP_200_OK)
+        bills_by_sup = {b['supplier_name']: b for b in prev_res.data['bills']}
+
+        self.assertTrue(bills_by_sup['Vinod Packaging Pvt Ltd']['is_valid'])
+        self.assertEqual(bills_by_sup['Vinod Packaging Pvt Ltd']['tally_voucher_no'], 'VP-001')
+        self.assertTrue(bills_by_sup['Morraco Suppliers']['is_valid'])
+        self.assertEqual(bills_by_sup['Morraco Suppliers']['tally_voucher_no'], 'MS-001')
+
+        bad_bill = bills_by_sup['Local Cash Vendor']
+        self.assertFalse(bad_bill['is_valid'])
+        self.assertTrue(any('Short Code' in e for e in bad_bill['errors']))
+        self.assertTrue(any('Tally Unit' in e for e in bad_bill['errors']))
+
+        # Attempting to export the invalid bill must return 400
+        bad_exp = self.client.post(reverse('store-tally-export-xml'), {
+            'company': 'PE (Str)',
+            'bill_keys': [bad_bill['bill_key']],
+        }, format='json')
+        self.assertEqual(bad_exp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Exporting the two valid bills with identical bill_no='001' succeeds cleanly
+        good_keys = [
+            bills_by_sup['Vinod Packaging Pvt Ltd']['bill_key'],
+            bills_by_sup['Morraco Suppliers']['bill_key'],
+        ]
+        good_exp = self.client.post(reverse('store-tally-export-xml'), {
+            'company': 'PE (Str)',
+            'bill_keys': good_keys,
+        }, format='json')
+        self.assertEqual(good_exp.status_code, status.HTTP_200_OK)
+        root = ET.fromstring(good_exp.content.decode('utf-8'))
+        vch_nums = sorted([v.findtext('VOUCHERNUMBER') for v in root.findall('.//VOUCHER')])
+        self.assertEqual(vch_nums, ['MS-001', 'VP-001'])
+
+    def test_tally_master_xml_and_excel_template_import(self):
+        # 1. Test Tally XML master import (includes &#4; control entity and double-space item name)
+        tally_master_xml = (
+            '<ENVELOPE><BODY><IMPORTDATA><REQUESTDATA>'
+            '<TALLYMESSAGE>'
+            '<GROUP NAME="Local Store Vendors"><PARENT>Sundry Creditors</PARENT></GROUP>'
+            '<LEDGER NAME="M3 ENTERPRISES"><PARENT>Local Store Vendors</PARENT><PARTYGSTIN>08DEFPC1783EZP</PARTYGSTIN><LEDSTATENAME>Rajasthan</LEDSTATENAME></LEDGER>'
+            '<STOCKITEM NAME="Bosch Gax Pad  6&quot;"><PARENT>Abrasives</PARENT><BASEUNITS>No.</BASEUNITS><CSTFORMISSUETYPE>&#4; Not Applicable</CSTFORMISSUETYPE></STOCKITEM>'
+            '<GODOWN NAME="Unit # 01"><PARENT>Primary</PARENT></GODOWN>'
+            '</TALLYMESSAGE>'
+            '</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>'
+        ).encode('utf-8')
+
+        xml_upload = SimpleUploadedFile('TallyMasters.xml', tally_master_xml, content_type='application/xml')
+        res_xml = self.client.post(reverse('store-tally-import-masters'), {
+            'file': xml_upload,
+            'auto_suggest_short_codes': 'true',
+        }, format='multipart')
+        self.assertEqual(res_xml.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_xml.data['stats']['suppliers_created'], 1)
+        self.assertEqual(res_xml.data['stats']['items_created'], 1)
+
+        m3 = Supplier.objects.get(tally_ledger_name='M3 ENTERPRISES')
+        self.assertTrue(bool(m3.tally_short_code))
+        bosch = StoreItem.objects.get(tally_item_name='Bosch Gax Pad  6"')
+        self.assertEqual(bosch.tally_unit, 'No.')
+
+        # 2. Test Pre-filled Excel Template download + re-upload mapping update
+        tpl_res = self.client.get(reverse('store-tally-master-template'))
+        self.assertEqual(tpl_res.status_code, status.HTTP_200_OK)
+        wb = openpyxl.load_workbook(io.BytesIO(tpl_res.content))
+        self.assertEqual(wb.sheetnames, ['Suppliers', 'Store Items', 'Godowns'])
+
+        # Fill short code for sup_no_code and tally unit for item_unmapped_unit
+        ws_sup = wb['Suppliers']
+        for row in ws_sup.iter_rows(min_row=2):
+            if row[0].value == 'Local Cash Vendor':
+                row[1].value = 'LOCAL CASH VENDOR'
+                row[2].value = 'LCV'
+
+        ws_item = wb['Store Items']
+        for row in ws_item.iter_rows(min_row=2):
+            if row[0].value == 'RAW-UNM':
+                row[4].value = 'Hardware Screw 2.5"'
+                row[5].value = 'No.'
+
+        out_buf = io.BytesIO()
+        wb.save(out_buf)
+        out_buf.seek(0)
+        xlsx_upload = SimpleUploadedFile(
+            'ERP_Tally_Master_Mapping_Template.xlsx',
+            out_buf.read(),
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        res_xlsx = self.client.post(reverse('store-tally-import-masters'), {
+            'file': xlsx_upload,
+        }, format='multipart')
+        self.assertEqual(res_xlsx.status_code, status.HTTP_200_OK)
+
+        self.sup_no_code.refresh_from_db()
+        self.item_unmapped_unit.refresh_from_db()
+        self.assertEqual(self.sup_no_code.tally_short_code, 'LCV')
+        self.assertEqual(self.sup_no_code.tally_ledger_name, 'LOCAL CASH VENDOR')
+        self.assertEqual(self.item_unmapped_unit.tally_item_name, 'Hardware Screw 2.5"')
+        self.assertEqual(self.item_unmapped_unit.tally_unit, 'No.')
+
+
+class StoreItemQueryPerformanceTests(APITestCase):
+    """Verify /store/items/ avoids N+1 queries in both compact dropdown mode and full mode."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username='perf_store_mgr',
+            password='testpassword123',
+            role=RoleChoices.STORE_MANAGER,
+        )
+        self.client.force_authenticate(user=self.user)
+        self.unit = ProductionUnit.objects.create(name='Unit 1', unit_code='U1_PERF')
+        self.supplier = Supplier.objects.create(name='Perf Supplier')
+        self.cat = StoreItemCategory.objects.create(name='Perf Cat', code='PERF_CAT')
+
+        from erp.models import StoreItemRateHistory, StoreStockAdjustment
+        for idx in range(15):
+            it = StoreItem.objects.create(
+                item_code=f'PERF-{idx:03d}',
+                item_name=f'Perf Item {idx}',
+                category=self.cat,
+                unit='pcs',
+                tally_unit='No.',
+                base_rate=Decimal('10.00') + idx,
+                current_rate=Decimal('12.00') + idx,
+            )
+            StoreMaterialIn.objects.create(
+                voucher_no=f'VCH-PERF-{idx}',
+                bill_no=f'B-{idx}',
+                supplier=self.supplier,
+                item=it,
+                qty=Decimal('20.000'),
+                unit='pcs',
+                bill_rate=Decimal('12.00'),
+                total_amount=Decimal('240.00'),
+                production_unit=self.unit,
+            )
+            StoreMaterialReturn.objects.create(
+                voucher_no=f'RET-PERF-{idx}',
+                contractor=self.user,
+                item=it,
+                qty=Decimal('2.000'),
+                unit='pcs',
+                rate=Decimal('12.00'),
+                production_unit=self.unit,
+            )
+            StoreStockAdjustment.objects.create(
+                adjustment_no=f'ADJ-PERF-{idx}',
+                item=it,
+                adjustment_type='physical_audit',
+                quantity_delta=Decimal('-1.000'),
+                reason='Performance test variance',
+                status='approved',
+                logged_by=self.user,
+            )
+            StoreItemRateHistory.objects.create(
+                item=it,
+                old_rate=Decimal('10.00'),
+                new_rate=Decimal('12.00'),
+                rate_difference=Decimal('2.00'),
+                percentage_change=Decimal('20.00'),
+                updated_by=self.user,
+            )
+
+    def test_compact_dropdown_mode_constant_queries_and_payload(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        with CaptureQueriesContext(connection) as ctx:
+            res = self.client.get('/api/store/items/', {'nopage': 'true', 'compact': 'true'})
+
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res.data), 15)
+        self.assertLessEqual(len(ctx), 2)
+        sample = res.data[0]
+        self.assertEqual(
+            set(sample.keys()),
+            {
+                'id', 'item_code', 'item_name', 'category', 'category_name',
+                'unit', 'tally_item_name', 'tally_unit',
+                'base_rate', 'current_rate', 'default_status', 'is_active',
+            },
+        )
+
+    def test_full_and_unit_filtered_lists_avoid_n_plus_1(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        with CaptureQueriesContext(connection) as full_ctx:
+            full_res = self.client.get('/api/store/items/', {'nopage': 'true'})
+
+        self.assertEqual(full_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(full_res.data), 15)
+        # Constant queries (main annotated query + prefetch rate_history__updated_by), not 15 * 7+
+        self.assertLessEqual(len(full_ctx), 4)
+        self.assertEqual(full_res.data[0]['balance_stock_qty'], 21.0)  # 20 inward + 2 returned - 1 adj
+
+        with CaptureQueriesContext(connection) as unit_ctx:
+            unit_res = self.client.get('/api/store/items/', {
+                'nopage': 'true',
+                'production_unit': str(self.unit.id),
+                'available_for_unit': 'true',
+            })
+
+        self.assertEqual(unit_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(unit_res.data), 15)
+        self.assertLessEqual(len(unit_ctx), 5)
+        self.assertEqual(unit_res.data[0]['unit_balance_stock_qty'], 22.0)  # 20 inward + 2 returned in unit
+
+
+
+
 
 
 
