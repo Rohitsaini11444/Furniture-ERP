@@ -46,7 +46,8 @@ from .models import (
     StockItem, ProductionJob, ProductionQCLog,
     Notification, UserSession, AuditLog, AuditAction,
     StoreItemCategory, StoreItem, StoreItemRateHistory, ContractorPerson,
-    StorePurchaseOrder, StorePurchaseOrderItem, StoreMaterialIn, StoreDailyIssue,
+    StorePurchaseOrder, StorePurchaseOrderItem, StorePurchaseRequest, StorePurchaseRequestItem,
+    StoreMaterialIn, StoreDailyIssue,
     StoreMaterialReturn, StoreRequisition, StoreStockAdjustment,
 )
 
@@ -520,6 +521,29 @@ class StorePurchaseOrderItemAdmin(BaseModelAdmin):
     list_display = ['po', 'item', 'ordered_qty', 'unit', 'unit_rate', 'amount']
     list_select_related = ['po', 'item']
     search_fields = ['po__po_number', 'item__item_name']
+
+
+class StorePurchaseRequestItemInline(admin.TabularInline):
+    model = StorePurchaseRequestItem
+    extra = 0
+    raw_id_fields = ['item', 'supplier', 'po_issued_by']
+
+
+@admin.register(StorePurchaseRequest)
+class StorePurchaseRequestAdmin(BaseModelAdmin):
+    list_display = ['request_no', 'requested_by', 'production_unit', 'urgency', 'status', 'created_at']
+    list_select_related = ['requested_by', 'production_unit']
+    list_filter = ['status', 'urgency', 'production_unit', 'created_at']
+    search_fields = ['request_no', 'remarks', 'items__tally_po_no', 'items__item__item_name']
+    inlines = [StorePurchaseRequestItemInline]
+
+
+@admin.register(StorePurchaseRequestItem)
+class StorePurchaseRequestItemAdmin(BaseModelAdmin):
+    list_display = ['request', 'item', 'requested_qty', 'approved_qty', 'unit', 'supplier', 'tally_po_no', 'tally_company', 'line_status']
+    list_select_related = ['request', 'item', 'supplier']
+    list_filter = ['line_status', 'tally_company', 'supplier']
+    search_fields = ['request__request_no', 'tally_po_no', 'item__item_name', 'item__item_code', 'supplier__name']
 
 @admin.register(StoreMaterialReturn)
 class StoreMaterialReturnAdmin(BaseModelAdmin):

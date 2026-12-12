@@ -17,6 +17,7 @@ class RoleChoices(models.TextChoices):
     SUPERVISOR = 'supervisor', 'Supervisor'
     CONTRACTOR = 'contractor', 'Contractor'
     STORE_MANAGER = 'store_manager', 'Store Manager'
+    TALLY_OPERATOR = 'tally_operator', 'Tally Operator'
     MERCHANT = 'merchant', 'Merchant'
 
 
@@ -112,6 +113,14 @@ class User(AbstractUser):
     @property
     def is_supervisor(self):
         return self.role == RoleChoices.SUPERVISOR
+
+    @property
+    def is_store_manager(self):
+        return self.role == RoleChoices.STORE_MANAGER
+
+    @property
+    def is_tally_operator(self):
+        return self.role == RoleChoices.TALLY_OPERATOR
 
     @property
     def is_contractor(self):
@@ -1265,7 +1274,7 @@ class StoreItem(models.Model):
     item_code = models.CharField(max_length=50, unique=True, verbose_name="Item Code")
     item_name = models.CharField(max_length=200, verbose_name="Item Name")
     category = models.ForeignKey(StoreItemCategory, on_delete=models.SET_NULL, null=True, blank=True, related_name="items")
-    unit = models.CharField(max_length=30, default="pcs", verbose_name="Unit")
+    unit = models.CharField(max_length=30, default="No.", verbose_name="Unit")
     tally_item_name = models.CharField(
         max_length=200,
         blank=True,
@@ -1300,6 +1309,18 @@ class StoreItem(models.Model):
         ordering = ['-created_at']
         verbose_name = "Store Item"
         verbose_name_plural = "Store Items"
+
+    def save(self, *args, **kwargs):
+        legacy_erp_units = {'pcs', 'pc', 'piece', 'pieces', 'meter', 'meters'}
+        if self.tally_unit is not None:
+            self.tally_unit = self.tally_unit.strip() or None
+        if self.unit is not None:
+            self.unit = self.unit.strip() or "No."
+        if self.tally_unit and (not self.unit or self.unit.lower() in legacy_erp_units):
+            self.unit = self.tally_unit[:30]
+        elif not self.tally_unit and self.unit and self.unit.lower() not in legacy_erp_units:
+            self.tally_unit = self.unit
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.item_code} - {self.item_name}"
@@ -1473,12 +1494,227 @@ class StorePurchaseOrderItem(models.Model):
     po = models.ForeignKey(StorePurchaseOrder, on_delete=models.CASCADE, related_name="items")
     item = models.ForeignKey(StoreItem, on_delete=models.CASCADE, related_name="po_items")
     ordered_qty = models.DecimalField(max_digits=12, decimal_places=3)
-    unit = models.CharField(max_length=30, default="pcs")
+    unit = models.CharField(max_length=30, default="No.")
     unit_rate = models.DecimalField(max_digits=12, decimal_places=2)
     amount = models.DecimalField(max_digits=12, decimal_places=2)
 
     def __str__(self):
         return f"{self.item.item_name} ({self.ordered_qty} {self.unit})"
+
+
+class StorePurchaseRequestUrgency(models.TextChoices):
+    NORMAL = 'normal', 'Normal'
+    HIGH = 'high', 'High'
+    URGENT = 'urgent', 'Urgent'
+
+
+class StorePurchaseRequestStatus(models.TextChoices):
+    PENDING_TALLY = 'pending_tally', 'Pending Tally PO'
+    PO_ISSUED = 'po_issued', 'PO Issued (Tally)'
+    PARTIAL_RECEIVED = 'partial_received', 'Partially Received'
+    RECEIVED = 'received', 'Fully Received'
+    REJECTED = 'rejected', 'Rejected'
+    CANCELLED = 'cancelled', 'Cancelled'
+
+
+class StorePurchaseRequestItemStatus(models.TextChoices):
+    PENDING = 'pending', 'Pending Tally PO'
+    PO_ISSUED = 'po_issued', 'PO Issued'
+    PARTIAL_RECEIVED = 'partial_received', 'Partially Received'
+    RECEIVED = 'received', 'Received'
+    REJECTED = 'rejected', 'Rejected'
+
+
+class StorePurchaseRequest(models.Model):
+    """
+    Method A Store Purchase Request (Indent sent by Store Manager to Tally Operator).
+    Tally Operator creates the PO in TallyPrime and records the PO number & supplier here.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    request_no = models.CharField(max_length=100, unique=True, verbose_name="Purchase Request #")
+    requested_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='store_purchase_requests')
+    production_unit = models.ForeignKey(
+        ProductionUnit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='store_purchase_requests',
+    )
+    urgency = models.CharField(
+        max_length=20,
+        choices=StorePurchaseRequestUrgency.choices,
+        default=StorePurchaseRequestUrgency.NORMAL,
+    )
+    status = models.CharField(
+        max_length=25,
+        choices=StorePurchaseRequestStatus.choices,
+        default=StorePurchaseRequestStatus.PENDING_TALLY,
+    )
+    remarks = models.TextField(blank=True, null=True, verbose_name="Store Request Remarks")
+    rejection_reason = models.TextField(blank=True, null=True)
+    rejected_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='rejected_store_purchase_requests',
+    )
+    rejected_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = "Store Purchase Request"
+        verbose_name_plural = "Store Purchase Requests"
+
+    def recalculate_status(self, save=True):
+        """Aggregate item line_statuses to derive header status cleanly from live DB rows."""
+        if self.status == StorePurchaseRequestStatus.CANCELLED:
+            return self.status
+
+        if hasattr(self, '_prefetched_objects_cache') and 'items' in self._prefetched_objects_cache:
+            self._prefetched_objects_cache.pop('items', None)
+
+        items = list(StorePurchaseRequestItem.objects.filter(request_id=self.pk))
+        if not items:
+            return self.status
+
+        statuses = [it.recalculate_status(save=save) for it in items]
+        active_statuses = [st for st in statuses if st != StorePurchaseRequestItemStatus.REJECTED]
+
+        if not active_statuses:
+            new_status = StorePurchaseRequestStatus.REJECTED
+        elif all(st == StorePurchaseRequestItemStatus.RECEIVED for st in active_statuses):
+            new_status = StorePurchaseRequestStatus.RECEIVED
+        elif any(st in (StorePurchaseRequestItemStatus.PARTIAL_RECEIVED, StorePurchaseRequestItemStatus.RECEIVED) for st in active_statuses):
+            new_status = StorePurchaseRequestStatus.PARTIAL_RECEIVED
+        elif any(st == StorePurchaseRequestItemStatus.PO_ISSUED for st in active_statuses):
+            new_status = StorePurchaseRequestStatus.PO_ISSUED
+        else:
+            new_status = StorePurchaseRequestStatus.PENDING_TALLY
+
+        if save and self.status != new_status:
+            self.status = new_status
+            self.save(update_fields=['status', 'updated_at'])
+        else:
+            self.status = new_status
+        return new_status
+
+    def __str__(self):
+        return f"PR #{self.request_no} ({self.status})"
+
+
+class StorePurchaseRequestItem(models.Model):
+    """Individual item line inside a StorePurchaseRequest, mapped 1:1 to a Tally PO line."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    request = models.ForeignKey(StorePurchaseRequest, on_delete=models.CASCADE, related_name='items')
+    item = models.ForeignKey(StoreItem, on_delete=models.CASCADE, related_name='purchase_request_items')
+    requested_qty = models.DecimalField(max_digits=12, decimal_places=3)
+    unit = models.CharField(max_length=30, default="No.")
+    remark = models.TextField(blank=True, null=True)
+
+    # Filled by Tally Operator when PO is created in TallyPrime
+    supplier = models.ForeignKey(
+        'Supplier',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='store_purchase_request_items',
+    )
+    tally_po_no = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        db_index=True,
+        verbose_name="Tally PO Number",
+        help_text="e.g. MPO/26-27/PEPL-02082 or MPO/26-27/PE-01859",
+    )
+    tally_company = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        verbose_name="Tally Company",
+    )
+    approved_qty = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True)
+    expected_rate = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    po_date = models.DateField(null=True, blank=True)
+    po_due_date = models.DateField(null=True, blank=True)
+    po_issued_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='issued_store_po_items',
+    )
+    po_issued_at = models.DateTimeField(null=True, blank=True)
+    line_status = models.CharField(
+        max_length=25,
+        choices=StorePurchaseRequestItemStatus.choices,
+        default=StorePurchaseRequestItemStatus.PENDING,
+    )
+    rejection_reason = models.TextField(blank=True, null=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['created_at']
+        verbose_name = "Store Purchase Request Item"
+        verbose_name_plural = "Store Purchase Request Items"
+
+    @property
+    def received_qty(self):
+        annotated = getattr(self, 'received_qty_sum', None)
+        if annotated is not None:
+            return annotated
+        return self.inward_receipts.aggregate(s=Sum('qty'))['s'] or Decimal('0.000')
+
+    @property
+    def target_qty(self):
+        return self.approved_qty if self.approved_qty is not None else self.requested_qty
+
+    @property
+    def remaining_qty(self):
+        rem = Decimal(str(self.target_qty or 0)) - Decimal(str(self.received_qty or 0))
+        return max(Decimal('0.000'), rem)
+
+    def recalculate_status(self, save=True):
+        """Recompute line_status directly from live StoreMaterialIn receipts."""
+        received = self.inward_receipts.aggregate(s=Sum('qty'))['s'] or Decimal('0.000')
+        if self.line_status == StorePurchaseRequestItemStatus.REJECTED and not self.tally_po_no:
+            return self.line_status
+
+        target = self.target_qty
+        if self.tally_po_no:
+            if target and Decimal(str(target)) > Decimal('0') and received >= Decimal(str(target)):
+                new_status = StorePurchaseRequestItemStatus.RECEIVED
+            elif received > Decimal('0'):
+                new_status = StorePurchaseRequestItemStatus.PARTIAL_RECEIVED
+            else:
+                new_status = StorePurchaseRequestItemStatus.PO_ISSUED
+        else:
+            new_status = StorePurchaseRequestItemStatus.PENDING
+
+        if save and self.line_status != new_status:
+            self.line_status = new_status
+            self.save(update_fields=['line_status', 'updated_at'])
+        else:
+            self.line_status = new_status
+        return new_status
+
+    def save(self, *args, **kwargs):
+        if self.tally_po_no:
+            self.tally_po_no = self.tally_po_no.strip() or None
+            inferred = StoreMaterialIn.infer_tally_company_from_po(self.tally_po_no)
+            if inferred:
+                self.tally_company = inferred
+        if self.tally_company:
+            self.tally_company = self.tally_company.strip() or None
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        po_label = f" [{self.tally_po_no}]" if self.tally_po_no else ""
+        return f"{self.request.request_no}: {self.item.item_name}{po_label}"
 
 
 class StoreMaterialIn(models.Model):
@@ -1494,6 +1730,14 @@ class StoreMaterialIn(models.Model):
     bill_date = models.DateField(null=True, blank=True, verbose_name="Supplier Bill / Invoice Date")
     supplier = models.ForeignKey('Supplier', on_delete=models.CASCADE, related_name="store_inwards")
     po = models.ForeignKey(StorePurchaseOrder, on_delete=models.SET_NULL, null=True, blank=True, related_name="inward_receipts")
+    purchase_request_item = models.ForeignKey(
+        StorePurchaseRequestItem,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="inward_receipts",
+        verbose_name="Purchase Request PO Line",
+    )
     tally_po_no = models.CharField(
         max_length=100,
         blank=True,
@@ -1514,7 +1758,7 @@ class StoreMaterialIn(models.Model):
     tally_voucher_no = models.CharField(max_length=120, blank=True, null=True, verbose_name="Tally Voucher No.")
     item = models.ForeignKey(StoreItem, on_delete=models.CASCADE, related_name="inward_entries")
     qty = models.DecimalField(max_digits=12, decimal_places=3, verbose_name="Received Qty")
-    unit = models.CharField(max_length=30, default="pcs", verbose_name="Unit")
+    unit = models.CharField(max_length=30, default="No.", verbose_name="Unit")
     bill_rate = models.DecimalField(max_digits=12, decimal_places=2, verbose_name="Bill Rate (₹)")
     total_amount = models.DecimalField(max_digits=12, decimal_places=2, verbose_name="Total Amount (₹)")
     production_unit = models.ForeignKey(ProductionUnit, on_delete=models.SET_NULL, null=True, blank=True, related_name="store_inwards")
@@ -1561,6 +1805,14 @@ class StoreMaterialIn(models.Model):
                 self.tally_po_due_date = datetime.strptime(self.tally_po_due_date, '%Y-%m-%d').date()
             except Exception:
                 self.tally_po_due_date = None
+        if self.purchase_request_item_id:
+            pr_item = self.purchase_request_item
+            if not self.tally_po_no and pr_item.tally_po_no:
+                self.tally_po_no = pr_item.tally_po_no
+            if not self.tally_po_due_date and pr_item.po_due_date:
+                self.tally_po_due_date = pr_item.po_due_date
+            if not self.tally_company and pr_item.tally_company:
+                self.tally_company = pr_item.tally_company
         if self.tally_po_no:
             self.tally_po_no = self.tally_po_no.strip() or None
             if not self.tally_company:
@@ -1594,7 +1846,7 @@ class StoreDailyIssue(models.Model):
     contractor_person_name = models.CharField(max_length=150, blank=True, null=True, help_text="Contractor's worker name e.g. Pappu - worker Raju")
     item = models.ForeignKey(StoreItem, on_delete=models.CASCADE, related_name="daily_issues")
     qty = models.DecimalField(max_digits=12, decimal_places=3, verbose_name="Issued Qty")
-    unit = models.CharField(max_length=30, default="pcs", verbose_name="Unit")
+    unit = models.CharField(max_length=30, default="No.", verbose_name="Unit")
     rate = models.DecimalField(max_digits=12, decimal_places=2, verbose_name="Issue Rate (₹)")
     status = models.CharField(
         max_length=20,
@@ -1659,7 +1911,7 @@ class StoreMaterialReturn(models.Model):
     contractor = models.ForeignKey(User, on_delete=models.CASCADE, related_name="store_returns", help_text="Contractor / Supervisor returning material")
     item = models.ForeignKey(StoreItem, on_delete=models.CASCADE, related_name="return_entries")
     qty = models.DecimalField(max_digits=12, decimal_places=3, verbose_name="Returned Qty")
-    unit = models.CharField(max_length=30, default="pcs", verbose_name="Unit")
+    unit = models.CharField(max_length=30, default="No.", verbose_name="Unit")
     rate = models.DecimalField(max_digits=12, decimal_places=2, verbose_name="Return Rate (₹)")
     status = models.CharField(
         max_length=20,
@@ -1727,7 +1979,7 @@ class StoreRequisition(models.Model):
     production_unit = models.ForeignKey(ProductionUnit, on_delete=models.SET_NULL, null=True, blank=True, related_name="store_requisitions", verbose_name="Factory Unit")
     item = models.ForeignKey(StoreItem, on_delete=models.CASCADE, related_name="requisitions")
     requested_qty = models.DecimalField(max_digits=12, decimal_places=3, verbose_name="Requested Qty")
-    unit = models.CharField(max_length=30, default="pcs", verbose_name="Unit")
+    unit = models.CharField(max_length=30, default="No.", verbose_name="Unit")
     purpose = models.TextField(blank=True, null=True, verbose_name="Purpose / Production Batch Note")
     status = models.CharField(max_length=20, choices=StoreRequisitionStatus.choices, default=StoreRequisitionStatus.PENDING)
     approved_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="approved_store_requisitions")

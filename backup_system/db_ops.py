@@ -7,9 +7,11 @@ import psycopg2
 from pathlib import Path
 from datetime import datetime
 from .config import (
-    AUTHORIZED_DB, AUTHORIZED_USER, DB_HOST, DB_PORT,
+    AUTHORIZED_DB, AUTHORIZED_USER, FORBIDDEN_DBS, DB_HOST, DB_PORT,
     PG_DUMP_EXE, PG_RESTORE_EXE, PSQL_EXE
 )
+
+NO_WINDOW_FLAG = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 class DatabaseSecurityViolation(Exception):
     pass
@@ -17,8 +19,12 @@ class DatabaseSecurityViolation(Exception):
 def verify_database_identity(conn) -> tuple:
     """
     Programmatically verify database identity before any operation.
-    Expected: ('erp_furniture_trial', 'erp_trial_user')
+    Strictly enforces live database ('erp_furniture_db', 'erp_app_user') and blocks dev/other DBs.
     """
+    if AUTHORIZED_DB in FORBIDDEN_DBS or AUTHORIZED_DB != "erp_furniture_db":
+        raise DatabaseSecurityViolation(
+            f"SECURITY ABORT: Configuration points to unauthorized database '{AUTHORIZED_DB}'!"
+        )
     with conn.cursor() as cur:
         cur.execute("SELECT current_database(), current_user;")
         identity = cur.fetchone()
@@ -107,7 +113,7 @@ def create_postgres_dump(output_dump_path: Path, db_password: str) -> dict:
         "-f", str(output_dump_path)
     ]
 
-    result = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    result = subprocess.run(cmd, env=env, capture_output=True, text=True, creationflags=NO_WINDOW_FLAG)
     if result.returncode != 0:
         raise RuntimeError(f"pg_dump failed with code {result.returncode}:\n{result.stderr}")
 
@@ -118,7 +124,7 @@ def create_postgres_dump(output_dump_path: Path, db_password: str) -> dict:
 
     # 3. Archive integrity check: pg_restore --list
     list_cmd = [str(PG_RESTORE_EXE), "--list", str(output_dump_path)]
-    list_res = subprocess.run(list_cmd, capture_output=True, text=True)
+    list_res = subprocess.run(list_cmd, capture_output=True, text=True, creationflags=NO_WINDOW_FLAG)
     if list_res.returncode != 0:
         raise RuntimeError(f"Archive integrity check failed for {output_dump_path}:\n{list_res.stderr}")
 
@@ -141,8 +147,7 @@ def test_database_restoration(dump_file_path: Path, db_password: str) -> dict:
     disposable_db = f"erp_restore_verify_{timestamp}"
 
     # Absolute safety guard
-    forbidden_dbs = ["erp_furniture_trial", "erp_furniture_db", "ai_ppt_qc", "cricket", "postgres"]
-    if disposable_db in forbidden_dbs:
+    if disposable_db in FORBIDDEN_DBS or disposable_db == AUTHORIZED_DB:
         raise DatabaseSecurityViolation(f"Refusing to restore into protected database: {disposable_db}")
 
     env = os.environ.copy()
@@ -174,7 +179,7 @@ def test_database_restoration(dump_file_path: Path, db_password: str) -> dict:
             "--no-acl",
             str(dump_file_path)
         ]
-        restore_res = subprocess.run(restore_cmd, env=env, capture_output=True, text=True)
+        restore_res = subprocess.run(restore_cmd, env=env, capture_output=True, text=True, creationflags=NO_WINDOW_FLAG)
         # Note: pg_restore may return warnings with exit code 0 or 1 depending on harmless notices,
         # but tables must be verified by direct SQL check.
 
@@ -199,6 +204,11 @@ def test_database_restoration(dump_file_path: Path, db_password: str) -> dict:
                 # Migration count check
                 cur.execute("SELECT count(*) FROM django_migrations;")
                 restored_migrations = cur.fetchone()[0]
+
+                if restored_tables == 0 or restored_migrations == 0:
+                    raise RuntimeError(
+                        f"Restored database appears empty or incomplete (tables={restored_tables}, migrations={restored_migrations})."
+                    )
 
                 # Record counts check
                 cur.execute("SELECT count(*) FROM auth_permission;")

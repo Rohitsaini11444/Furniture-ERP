@@ -49,18 +49,22 @@ export default function StoreReorderIndentModal({ isOpen, onClose, lowStockItems
 
     setSubmitting(true);
     try {
-      const promises = itemsToReorder.map(it =>
-        api.post('/store/requisitions/', {
-          requisition_no: `MRN-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`,
+      const hasUrgent = itemsToReorder.some((it) => it.urgency === 'urgent');
+      const hasHigh = itemsToReorder.some((it) => it.urgency === 'high');
+      const reqUrgency = hasUrgent ? 'urgent' : (hasHigh ? 'high' : 'normal');
+
+      await api.post('/store/purchase-requests/', {
+        urgency: reqUrgency,
+        remarks: `Low Stock Reorder Indent (${itemsToReorder.length} item${itemsToReorder.length > 1 ? 's' : ''})`,
+        items: itemsToReorder.map((it) => ({
           item: it.id,
           requested_qty: it.requested_qty,
-          unit: it.unit,
-          purpose: `[Urgency: ${(it.urgency || 'high').toUpperCase()}] Auto Low Stock Reorder Indent (Balance: ${it.balance_qty} ${it.unit}, Reorder Threshold: ${it.reorder_level} ${it.unit})`,
-        })
-      );
+          unit: it.unit || 'No.',
+          remark: `[${(it.urgency || 'high').toUpperCase()}] Balance: ${it.balance_qty} ${it.unit} / Reorder Level: ${it.reorder_level} ${it.unit}`,
+        })),
+      });
 
-      await Promise.all(promises);
-      setSuccessMsg(`Successfully generated ${itemsToReorder.length} Store Purchase Requisitions!`);
+      setSuccessMsg(`Successfully sent Purchase Request (${itemsToReorder.length} item${itemsToReorder.length > 1 ? 's' : ''}) to Tally Operator!`);
       if (onSuccess) onSuccess();
       setTimeout(() => {
         setSuccessMsg(null);
@@ -137,7 +141,7 @@ export default function StoreReorderIndentModal({ isOpen, onClose, lowStockItems
                 Batch Low-Stock Purchase Reorder Indent
               </h3>
               <p style={{ margin: 0, fontSize: '0.8rem', color: '#92400e', marginTop: '2px' }}>
-                Quickly submit purchase requisitions to Admin for items below threshold.
+                Submit a Purchase Request directly to the Tally Operator for items below threshold.
               </p>
             </div>
           </div>
@@ -172,7 +176,7 @@ export default function StoreReorderIndentModal({ isOpen, onClose, lowStockItems
               }}
             >
               <CheckCircle2 size={48} color="#16a34a" />
-              <h4 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 750 }}>Requisitions Submitted!</h4>
+              <h4 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 750 }}>Purchase Request Sent to Tally!</h4>
               <p style={{ margin: 0, fontSize: '0.88rem', color: '#475569' }}>{successMsg}</p>
             </div>
           ) : (
@@ -340,7 +344,7 @@ export default function StoreReorderIndentModal({ isOpen, onClose, lowStockItems
                   opacity: submitting ? 0.7 : 1
                 }}
               >
-                <Send size={15} /> {submitting ? 'Submitting...' : 'Generate Purchase Requisitions'}
+                <Send size={15} /> {submitting ? 'Submitting...' : 'Send Purchase Request to Tally'}
               </button>
             </div>
           </div>

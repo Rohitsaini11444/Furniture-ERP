@@ -28,6 +28,7 @@ export function SearchableSelect({
   hasError = false,
   className = '',
   style = {},
+  triggerStyle = {},
   usePortal = true
 }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -264,7 +265,9 @@ export function SearchableSelect({
           transition: 'all 0.15s ease',
           opacity: disabled ? 0.6 : 1,
           userSelect: 'none',
-          outline: 'none'
+          outline: 'none',
+          boxSizing: 'border-box',
+          ...triggerStyle
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', overflow: 'hidden', flex: 1, minWidth: 0 }}>
@@ -275,7 +278,7 @@ export function SearchableSelect({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginLeft: '0.5rem', flexShrink: 0 }}>
-          {clearable && selectedOption && (
+          {clearable && selectedOption && String(value ?? '') !== '' && (
             <div
               onClick={handleClear}
               style={{
@@ -507,12 +510,33 @@ export function SearchableSelect({
                               ) : null}
                             </div>
                           )}
+                          {typeof opt === 'object' && opt.sublabel && (
+                            <div style={{ fontSize: '0.73rem', color: '#64748b', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {opt.sublabel}
+                            </div>
+                          )}
                         </div>
                       </div>
 
-                      {isSelected && (
-                        <Check size={18} color="#ea580c" style={{ flexShrink: 0 }} />
-                      )}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexShrink: 0 }}>
+                        {typeof opt === 'object' && opt.badge && (
+                          <span style={{
+                            fontSize: '0.7rem',
+                            fontWeight: 700,
+                            padding: '2px 7px',
+                            borderRadius: '999px',
+                            backgroundColor: opt.badgeTone === 'active' ? '#dcfce7' : '#f1f5f9',
+                            color: opt.badgeTone === 'active' ? '#166534' : '#64748b',
+                            border: opt.badgeTone === 'active' ? '1px solid #bbf7d0' : '1px solid #e2e8f0',
+                            whiteSpace: 'nowrap'
+                          }}>
+                            {opt.badge}
+                          </span>
+                        )}
+                        {isSelected && (
+                          <Check size={18} color="#ea580c" style={{ flexShrink: 0 }} />
+                        )}
+                      </div>
                     </div>
                   );
                 })

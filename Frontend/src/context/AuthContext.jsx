@@ -57,6 +57,7 @@ export function AuthProvider({ children }) {
   const isSupervisor = user?.role === 'supervisor';
   const isContractor = user?.role === 'contractor';
   const isStoreManager = user?.role === 'store_manager';
+  const isTallyOperator = user?.role === 'tally_operator';
   const isSandingSupervisor = isSupervisor && user?.batch_category === 'sanding';
 
   const hasRole = (...roles) => roles.includes(user?.role);
@@ -65,7 +66,7 @@ export function AuthProvider({ children }) {
     <AuthContext.Provider value={{
       user, setUser, loading, error, setError,
       login, logout,
-      isAdmin, isSupervisor, isContractor, isStoreManager, isSandingSupervisor,
+      isAdmin, isSupervisor, isContractor, isStoreManager, isTallyOperator, isSandingSupervisor,
       hasRole,
       isAuthenticated: !!user,
     }}>

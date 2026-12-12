@@ -34,7 +34,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
-from django.db.models import Case, CharField, Count, DecimalField, IntegerField, OuterRef, ProtectedError, Q, Subquery, Sum, Value, When
+from django.db.models import Case, CharField, Count, DecimalField, IntegerField, Max, Min, OuterRef, Prefetch, ProtectedError, Q, Subquery, Sum, Value, When
 from django.db.models.functions import Coalesce, Concat
 from django.http import HttpResponse
 from django.utils import timezone
@@ -56,7 +56,8 @@ from .models import (
     Sample, SampleImage, StockItem, StoreDailyIssue, StoreItem,
     StoreItemCategory, StoreItemRateHistory, StoreItemStatus, StoreMaterialIn, StoreMaterialReturn,
     StorePurchaseOrder, StorePurchaseOrderItem, Supplier, SupplierDebitNote,
-    StoreRequisition, StoreStockAdjustment,
+    StoreRequisition, StoreStockAdjustment, StorePurchaseRequest, StorePurchaseRequestItem,
+    StorePurchaseRequestUrgency, StorePurchaseRequestStatus, StorePurchaseRequestItemStatus,
     SupplierDebitNoteItem, SupplierPO, SupplierPOItem, SupplierPOItemDefect,
     SupplierPOItemDefectImage, SupplierTaxInvoice, SupplierTaxInvoiceItem,
     UnitWorkReallocation, User, UserSession, AuditLog, AuditAction
@@ -64,14 +65,16 @@ from .models import (
 from .pagination import OptionalPagination
 from .permissions import (
     IsAdmin, IsAdminOrSandingSupervisor, IsAdminOrSupervisor,
-    IsContractor, IsSandingSupervisor, IsStoreManager, IsSupervisor, IsSupplierManager,
-    IsStorePersonnelManager
+    IsContractor, IsSandingSupervisor, IsStoreManager, IsStoreOrTally, IsSupervisor, IsSupplierManager,
+    IsStorePersonnelManager, IsTallyOperator
 )
 from .tally_sync import (
     DEFAULT_TALLY_PURCHASE_LEDGER,
     DEFAULT_TALLY_VOUCHER_TYPE,
     TALLY_COMPANIES,
+    UNMAPPED_ERP_ONLY_UNITS,
     build_tally_master_mapping_workbook,
+    canonicalize_store_unit,
     generate_material_in_tally_xml,
     get_tally_mapping_summary,
     group_material_in_bills,
@@ -79,6 +82,7 @@ from .tally_sync import (
     import_tally_masters_from_xml,
     infer_tally_company,
     normalize_tally_company,
+    resolve_tally_unit,
     validate_bills_for_tally,
 )
 from .presentation_generator import (
@@ -87,9 +91,9 @@ from .presentation_generator import (
 )
 from .store_billing import (
     aggregate_item_totals, build_billing_overview, build_matrix_report_data,
-    filter_issues_by_month, generate_individual_bill_excel, generate_individual_bill_pdf,
+    filter_issues_by_month, filter_queryset_by_month, generate_individual_bill_excel, generate_individual_bill_pdf,
     generate_matrix_bill_excel, generate_matrix_bill_pdf, get_available_billing_months,
-    resolve_contractor_unit,
+    get_available_months_for_model, parse_month_param, resolve_contractor_unit,
 )
 from .serializers import (
     BuyerDropdownSerializer, BuyerMasterFinishingImageSerializer,
@@ -105,6 +109,7 @@ from .serializers import (
     StoreDailyIssueSerializer, StoreItemCategorySerializer,
     StoreItemRateHistorySerializer, StoreItemCompactSerializer, StoreItemSerializer, StoreMaterialInSerializer, StoreMaterialReturnSerializer,
     StorePurchaseOrderItemSerializer, StorePurchaseOrderSerializer,
+    StorePurchaseRequestItemSerializer, StorePurchaseRequestOpenPOSerializer, StorePurchaseRequestSerializer,
     StoreRequisitionSerializer, StoreStockAdjustmentSerializer,
     SupplierDebitNoteItemSerializer, SupplierDebitNoteSerializer,
     SupplierPOItemDefectSerializer, SupplierPOItemSerializer,
@@ -6319,57 +6324,283 @@ class StorePurchaseOrderViewSet(viewsets.ModelViewSet):
         serializer.save(created_by=self.request.user)
 
 
+def get_tally_notification_recipients():
+    """Return active Tally Operators, falling back to Admins if none exist."""
+    tally_ops = User.objects.filter(role='tally_operator', is_active=True)
+    if tally_ops.exists():
+        return tally_ops
+    return User.objects.filter(role='admin', is_active=True)
+
+
+def _sync_purchase_request_items(pr_item_ids):
+    """Recalculate line & header statuses for affected StorePurchaseRequestItem records."""
+    clean_ids = [pid for pid in dict.fromkeys(pr_item_ids or []) if pid]
+    if not clean_ids:
+        return
+    pr_items = list(
+        StorePurchaseRequestItem.objects.select_related('request').filter(id__in=clean_ids)
+    )
+    touched_requests = {}
+    for pr_item in pr_items:
+        pr_item.recalculate_status(save=True)
+        if pr_item.request_id:
+            touched_requests[pr_item.request_id] = pr_item.request
+    for pr in touched_requests.values():
+        pr.recalculate_status(save=True)
+
+
+def _match_open_purchase_request_item(item_obj, po_no, supplier_obj=None):
+    """Safely auto-link a Material In row to an open StorePurchaseRequestItem when PO # matches uniquely."""
+    if not item_obj or not po_no:
+        return None
+    qs = StorePurchaseRequestItem.objects.filter(
+        item=item_obj,
+        tally_po_no__iexact=str(po_no).strip(),
+    ).exclude(line_status=StorePurchaseRequestItemStatus.REJECTED)
+    if supplier_obj:
+        sup_qs = qs.filter(Q(supplier=supplier_obj) | Q(supplier__isnull=True))
+        if sup_qs.count() == 1:
+            return sup_qs.first()
+    if qs.count() == 1:
+        return qs.first()
+    return None
+
+
+def _parse_uuid_safe(raw_val):
+    if not raw_val:
+        return None
+    try:
+        return uuid.UUID(str(raw_val).strip())
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _filter_store_material_in_queryset(qs, params, exclude=None):
+    """Apply composable filters (supplier, month, item, tally, search) to StoreMaterialIn."""
+    excluded = set(exclude or ())
+
+    supplier_id = (params.get('supplier') or '').strip() if 'supplier' not in excluded else ''
+    supplier_name = (params.get('supplier_name') or '').strip() if 'supplier' not in excluded else ''
+    month = (params.get('month') or '').strip() if 'month' not in excluded else ''
+    item_id = (params.get('item') or '').strip() if 'item' not in excluded else ''
+    item_name = (params.get('item_name') or '').strip() if 'item' not in excluded else ''
+    tally_company = (params.get('tally_company') or '').strip() if 'tally_company' not in excluded else ''
+    tally_exported = params.get('tally_exported') if 'tally_exported' not in excluded else None
+    search = (params.get('search') or '').strip() if 'search' not in excluded else ''
+
+    if supplier_id:
+        parsed_sup_id = _parse_uuid_safe(supplier_id)
+        if not parsed_sup_id:
+            return qs.none()
+        qs = qs.filter(supplier_id=parsed_sup_id)
+    elif supplier_name:
+        qs = qs.filter(supplier__name__icontains=supplier_name)
+
+    if month and month.lower() not in ('all', 'all time', 'all-time'):
+        qs, _, _ = filter_queryset_by_month(qs, month, date_field='inward_date', month_field='month_year')
+
+    if item_id:
+        parsed_item_id = _parse_uuid_safe(item_id)
+        if not parsed_item_id:
+            return qs.none()
+        qs = qs.filter(item_id=parsed_item_id)
+    elif item_name:
+        qs = qs.filter(
+            Q(item__item_name__icontains=item_name) |
+            Q(item__item_code__icontains=item_name)
+        )
+
+    if tally_company:
+        if tally_company.lower() in ('unassigned', 'none', 'blank'):
+            qs = qs.filter(Q(tally_company__isnull=True) | Q(tally_company=''))
+        else:
+            norm_comp = normalize_tally_company(tally_company) or tally_company
+            qs = qs.filter(tally_company=norm_comp)
+
+    if tally_exported is not None and tally_exported != '':
+        if str(tally_exported).lower() in ('true', '1', 'yes'):
+            qs = qs.filter(tally_exported=True)
+        elif str(tally_exported).lower() in ('false', '0', 'no'):
+            qs = qs.filter(tally_exported=False)
+
+    if search:
+        qs = qs.filter(
+            Q(voucher_no__icontains=search) |
+            Q(bill_no__icontains=search) |
+            Q(tally_po_no__icontains=search) |
+            Q(tally_voucher_no__icontains=search) |
+            Q(supplier__name__icontains=search) |
+            Q(item__item_name__icontains=search) |
+            Q(item__item_code__icontains=search) |
+            Q(month_year__icontains=search)
+        )
+
+    return qs
+
+
 class StoreMaterialInViewSet(viewsets.ModelViewSet):
     queryset = StoreMaterialIn.objects.all()
     serializer_class = StoreMaterialInSerializer
     permission_classes = [IsAuthenticated]
+    ordering = ['-inward_date', '-created_at']
+
+    def get_permissions(self):
+        if self.action in ('create', 'update', 'partial_update', 'bulk_inward'):
+            return [IsAuthenticated(), IsStoreManager()]
+        if self.action == 'destroy':
+            return [IsAuthenticated(), IsAdmin()]
+        return [IsAuthenticated()]
 
     def get_queryset(self):
-        qs = StoreMaterialIn.objects.select_related('item', 'supplier', 'production_unit', 'received_by').all().order_by('-inward_date', '-created_at')
-        supplier_id = self.request.query_params.get('supplier')
-        month = self.request.query_params.get('month')
-        item_id = self.request.query_params.get('item')
-        tally_company = self.request.query_params.get('tally_company')
-        tally_exported = self.request.query_params.get('tally_exported')
-        search = self.request.query_params.get('search')
+        qs = StoreMaterialIn.objects.select_related(
+            'item', 'supplier', 'production_unit', 'received_by',
+            'purchase_request_item', 'purchase_request_item__request',
+        ).all().order_by('-inward_date', '-created_at')
+        return _filter_store_material_in_queryset(qs, self.request.query_params)
 
-        if supplier_id:
-            qs = qs.filter(supplier_id=supplier_id)
-        if month:
-            qs = qs.filter(month_year__icontains=month)
-        if item_id:
-            qs = qs.filter(item_id=item_id)
-        if tally_company:
-            if tally_company.lower() in ('unassigned', 'none', 'blank'):
-                qs = qs.filter(Q(tally_company__isnull=True) | Q(tally_company=''))
-            else:
-                norm_comp = normalize_tally_company(tally_company) or tally_company
-                qs = qs.filter(tally_company=norm_comp)
-        if tally_exported is not None and tally_exported != '':
-            if str(tally_exported).lower() in ('true', '1', 'yes'):
-                qs = qs.filter(tally_exported=True)
-            elif str(tally_exported).lower() in ('false', '0', 'no'):
-                qs = qs.filter(tally_exported=False)
-        if search:
-            qs = qs.filter(
-                Q(voucher_no__icontains=search) |
-                Q(bill_no__icontains=search) |
-                Q(tally_po_no__icontains=search) |
-                Q(tally_voucher_no__icontains=search) |
-                Q(supplier__name__icontains=search) |
-                Q(item__item_name__icontains=search) |
-                Q(item__item_code__icontains=search)
+    @action(detail=False, methods=['get'], url_path='summary')
+    def summary(self, request):
+        base_qs = StoreMaterialIn.objects.all()
+        filtered_qs = _filter_store_material_in_queryset(base_qs, request.query_params)
+
+        totals = filtered_qs.aggregate(
+            total_entries=Count('id'),
+            unique_suppliers=Count('supplier_id', distinct=True),
+            unique_items=Count('item_id', distinct=True),
+            total_amount=Coalesce(Sum('total_amount'), Decimal('0.00')),
+            min_rate=Min('bill_rate'),
+            max_rate=Max('bill_rate'),
+            tally_exported_count=Count('id', filter=Q(tally_exported=True)),
+            tally_pending_count=Count('id', filter=Q(tally_exported=False)),
+        )
+        unique_bills = filtered_qs.values('supplier_id', 'bill_no').distinct().count()
+
+        qty_rows = (
+            filtered_qs.values('unit')
+            .annotate(total_qty=Coalesce(Sum('qty'), Decimal('0.000')))
+            .order_by('-total_qty', 'unit')
+        )
+        qty_by_unit = [
+            {'unit': (r['unit'] or 'No.'), 'total_qty': float(r['total_qty'] or 0)}
+            for r in qty_rows
+        ]
+        single_unit = qty_by_unit[0]['unit'] if len(qty_by_unit) == 1 else None
+        total_qty = qty_by_unit[0]['total_qty'] if len(qty_by_unit) == 1 else sum(q['total_qty'] for q in qty_by_unit)
+        total_amt_float = float(totals['total_amount'] or 0)
+        avg_rate = round(total_amt_float / total_qty, 2) if (len(qty_by_unit) == 1 and total_qty > 0) else None
+
+        # Facet counts: exclude each dimension when computing its own options
+        qs_no_month = _filter_store_material_in_queryset(base_qs, request.query_params, exclude={'month'})
+        month_counts = {}
+        for row in (
+            qs_no_month.values('inward_date__year', 'inward_date__month', 'month_year')
+            .annotate(c=Count('id'))
+        ):
+            yr, mo = None, None
+            my_val = row.get('month_year')
+            if my_val and str(my_val).strip():
+                yr, mo, _, _ = parse_month_param(my_val)
+            if (not yr or not mo) and row.get('inward_date__year') and row.get('inward_date__month'):
+                yr, mo = row['inward_date__year'], row['inward_date__month']
+            if yr and mo:
+                key = f"{yr:04d}-{mo:02d}"
+                month_counts[key] = month_counts.get(key, 0) + row['c']
+
+        base_months = get_available_months_for_model(
+            StoreMaterialIn, date_field='inward_date', month_field='month_year', include_current=True
+        )
+        available_months = [
+            {**m, 'count': month_counts.get(m['value'], 0)}
+            for m in base_months
+        ]
+
+        qs_no_supplier = _filter_store_material_in_queryset(base_qs, request.query_params, exclude={'supplier'})
+        sup_agg = {
+            str(r['supplier_id']): r
+            for r in qs_no_supplier.values('supplier_id').annotate(
+                entry_count=Count('id'),
+                total_amount=Coalesce(Sum('total_amount'), Decimal('0.00')),
             )
-        return qs
+            if r['supplier_id']
+        }
+        suppliers_list = []
+        for s in Supplier.objects.all().order_by('name').values('id', 'name', 'tally_short_code', 'tally_ledger_name'):
+            sid = str(s['id'])
+            agg = sup_agg.get(sid)
+            suppliers_list.append({
+                'id': sid,
+                'name': s['name'],
+                'code': s['tally_short_code'] or '',
+                'tally_ledger_name': s['tally_ledger_name'] or '',
+                'entry_count': agg['entry_count'] if agg else 0,
+                'total_amount': float(agg['total_amount']) if agg else 0.0,
+            })
+        suppliers_list.sort(key=lambda x: (0 if x['entry_count'] > 0 else 1, -x['entry_count'], (x['name'] or '').lower()))
+
+        qs_no_item = _filter_store_material_in_queryset(base_qs, request.query_params, exclude={'item'})
+        item_agg = {
+            str(r['item_id']): r
+            for r in qs_no_item.values('item_id').annotate(
+                entry_count=Count('id'),
+                total_qty=Coalesce(Sum('qty'), Decimal('0.000')),
+                total_amount=Coalesce(Sum('total_amount'), Decimal('0.00')),
+            )
+            if r['item_id']
+        }
+        referenced_ids = [uuid.UUID(iid) for iid in item_agg.keys()]
+        items_qs = StoreItem.objects.filter(Q(is_active=True) | Q(id__in=referenced_ids)).order_by('item_code')
+        items_list = []
+        for it in items_qs.values('id', 'item_code', 'item_name', 'unit', 'current_rate', 'base_rate'):
+            iid = str(it['id'])
+            agg = item_agg.get(iid)
+            items_list.append({
+                'id': iid,
+                'item_code': it['item_code'],
+                'item_name': it['item_name'],
+                'unit': it['unit'],
+                'current_rate': float(it['current_rate'] or it['base_rate'] or 0),
+                'entry_count': agg['entry_count'] if agg else 0,
+                'total_qty': float(agg['total_qty']) if agg else 0.0,
+                'total_amount': float(agg['total_amount']) if agg else 0.0,
+            })
+        items_list.sort(key=lambda x: (0 if x['entry_count'] > 0 else 1, -x['entry_count'], (x['item_code'] or '').lower()))
+
+        return Response({
+            'summary': {
+                'total_entries': totals['total_entries'] or 0,
+                'unique_bills': unique_bills,
+                'unique_suppliers': totals['unique_suppliers'] or 0,
+                'unique_items': totals['unique_items'] or 0,
+                'total_amount': total_amt_float,
+                'qty_by_unit': qty_by_unit,
+                'single_unit': single_unit,
+                'total_qty': total_qty,
+                'avg_rate': avg_rate,
+                'min_rate': float(totals['min_rate']) if totals['min_rate'] is not None else None,
+                'max_rate': float(totals['max_rate']) if totals['max_rate'] is not None else None,
+                'tally_exported_count': totals['tally_exported_count'] or 0,
+                'tally_pending_count': totals['tally_pending_count'] or 0,
+            },
+            'available_months': available_months,
+            'suppliers': suppliers_list,
+            'items': items_list,
+        })
 
     def perform_update(self, serializer):
         old_obj = self.get_object()
+        old_pr_item_id = old_obj.purchase_request_item_id
         old_sig = (
             old_obj.bill_no, old_obj.bill_date, old_obj.inward_date, old_obj.supplier_id,
             old_obj.item_id, old_obj.production_unit_id, old_obj.qty, old_obj.bill_rate,
             old_obj.tally_po_no, old_obj.tally_po_due_date, old_obj.tally_company,
         )
         instance = serializer.save()
+        if not instance.purchase_request_item_id and instance.tally_po_no:
+            matched_pr_item = _match_open_purchase_request_item(instance.item, instance.tally_po_no, instance.supplier)
+            if matched_pr_item:
+                instance.purchase_request_item = matched_pr_item
+                instance.save(update_fields=['purchase_request_item'])
+
         new_po_comp = StoreMaterialIn.infer_tally_company_from_po(instance.tally_po_no)
         updated_fields = []
         expected_total = (Decimal(str(instance.qty or 0)) * Decimal(str(instance.bill_rate or 0))).quantize(Decimal('0.01'))
@@ -6391,9 +6622,16 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
             updated_fields.extend(['tally_exported', 'tally_exported_at'])
         if updated_fields:
             instance.save(update_fields=list(dict.fromkeys(updated_fields)))
+        _sync_purchase_request_items([old_pr_item_id, instance.purchase_request_item_id])
 
     def perform_create(self, serializer):
         instance = serializer.save(received_by=self.request.user)
+        if not instance.purchase_request_item_id and instance.tally_po_no:
+            matched_pr_item = _match_open_purchase_request_item(instance.item, instance.tally_po_no, instance.supplier)
+            if matched_pr_item:
+                instance.purchase_request_item = matched_pr_item
+                instance.save(update_fields=['purchase_request_item'])
+        _sync_purchase_request_items([instance.purchase_request_item_id])
         # Update item's current rate if bill rate is updated
         item = instance.item
         if instance.bill_rate > Decimal('0.00') and instance.bill_rate != item.current_rate:
@@ -6415,16 +6653,31 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
             item.current_rate = instance.bill_rate
             item.save(update_fields=['current_rate'])
 
-        # Notify store managers of material inward (fallback to admins if no active store manager)
+        # Notify store managers & tally operators (deduped)
         store_recipients = get_store_notification_recipients()
         sup_name = instance.supplier.name if instance.supplier else 'Supplier'
+        notified_ids = set()
         for u in store_recipients:
+            if u.id in notified_ids:
+                continue
+            notified_ids.add(u.id)
             Notification.objects.create(
                 user=u,
                 title="Material Inward Recorded",
                 message=f"Voucher #{instance.voucher_no}: Received {instance.qty} {instance.unit} of {item.item_name} from {sup_name}.",
                 category="inventory",
                 link="/store-management/material-in" if u.role == 'store_manager' else "/store-management"
+            )
+        for u in get_tally_notification_recipients():
+            if u.id in notified_ids or u.id == self.request.user.id:
+                continue
+            notified_ids.add(u.id)
+            Notification.objects.create(
+                user=u,
+                title="Material In Ready for Tally XML",
+                message=f"Voucher #{instance.voucher_no} (Bill #{instance.bill_no}): {instance.qty} {instance.unit} of {item.item_name} from {sup_name}.",
+                category="inventory",
+                link="/tally-portal"
             )
 
     @action(detail=False, methods=['post'], url_path='bulk-inward')
@@ -6538,19 +6791,47 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
                 if due_err:
                     r_err['tally_po_due_date'] = due_err
 
+            pr_item_obj = None
+            raw_pr_item_id = row.get('purchase_request_item')
+            if raw_pr_item_id:
+                try:
+                    pr_item_obj = StorePurchaseRequestItem.objects.select_related('request', 'item', 'supplier').get(id=raw_pr_item_id)
+                    if pr_item_obj.line_status == StorePurchaseRequestItemStatus.REJECTED:
+                        r_err['purchase_request_item'] = 'Cannot receive material against a rejected purchase request item.'
+                    elif s_item and pr_item_obj.item_id != s_item.id:
+                        r_err['purchase_request_item'] = 'Selected Purchase Request PO line belongs to a different item.'
+                    else:
+                        row_po_no = row_po_no or pr_item_obj.tally_po_no
+                        row_due_date = row_due_date or pr_item_obj.po_due_date
+                except (StorePurchaseRequestItem.DoesNotExist, ValueError):
+                    r_err['purchase_request_item'] = 'Selected Purchase Request PO line does not exist.'
+            elif s_item and row_po_no:
+                pr_item_obj = _match_open_purchase_request_item(s_item, row_po_no, supplier)
+
             if r_err:
                 row_errors.append({'row': idx + 1, 'errors': r_err})
             elif s_item:
-                row_company = infer_tally_company(row_po_no, header_tally_company)
+                row_company = infer_tally_company(
+                    row_po_no,
+                    (pr_item_obj.tally_company if pr_item_obj and pr_item_obj.tally_company else None) or header_tally_company,
+                )
+                raw_row_unit = (row.get('unit') or '').strip()
+                resolved_row_unit = (
+                    s_item.tally_unit
+                    or (raw_row_unit if raw_row_unit.lower() not in UNMAPPED_ERP_ONLY_UNITS else '')
+                    or s_item.unit
+                    or 'No.'
+                )
                 validated_items.append({
                     'item': s_item,
                     'qty': qty,
                     'rate': rate,
-                    'unit': row.get('unit') or s_item.unit or 'pcs',
+                    'unit': resolved_row_unit,
                     'voucher_no': (row.get('voucher_no') or '').strip(),
                     'tally_po_no': row_po_no,
                     'tally_po_due_date': row_due_date,
                     'tally_company': row_company,
+                    'purchase_request_item': pr_item_obj,
                     'remark': (row.get('remark') or '').strip()
                 })
 
@@ -6601,6 +6882,7 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
                 bill_no=bill_no,
                 bill_date=bill_date_obj,
                 supplier=supplier,
+                purchase_request_item=v_item.get('purchase_request_item'),
                 tally_po_no=v_item.get('tally_po_no'),
                 tally_po_due_date=v_item.get('tally_po_due_date'),
                 tally_company=v_item.get('tally_company') or bill_resolved_company,
@@ -6645,6 +6927,34 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
                 link="/store-management"
             )
 
+        _sync_purchase_request_items([rec.purchase_request_item_id for rec in created_records])
+
+        store_recipients = get_store_notification_recipients()
+        total_qty_sum = sum(rec.qty for rec in created_records)
+        notified_ids = set()
+        for u in store_recipients:
+            if u.id in notified_ids:
+                continue
+            notified_ids.add(u.id)
+            Notification.objects.create(
+                user=u,
+                title=f"Material Inward Recorded: Bill #{bill_no}",
+                message=f"Bill #{bill_no}: Received {len(created_records)} items ({total_qty_sum} total units) from {supplier.name} at {production_unit.name}.",
+                category="inventory",
+                link="/store-management"
+            )
+        for u in get_tally_notification_recipients():
+            if u.id in notified_ids or u.id == request.user.id:
+                continue
+            notified_ids.add(u.id)
+            Notification.objects.create(
+                user=u,
+                title=f"Material In Ready for Tally XML: Bill #{bill_no}",
+                message=f"Bill #{bill_no} from {supplier.name} ({len(created_records)} item(s)) is ready in Tally Portal for XML export.",
+                category="inventory",
+                link="/tally-portal"
+            )
+
         serializer = StoreMaterialInSerializer(created_records, many=True)
         return Response({
             'message': f"Successfully recorded inward receipt for {len(created_records)} items under Bill #{bill_no}.",
@@ -6656,6 +6966,7 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
         if request.user.role != 'admin':
             return Response({'detail': 'Only Admin users are authorized to void or delete store material in vouchers.'}, status=status.HTTP_403_FORBIDDEN)
         instance = self.get_object()
+        pr_item_id = instance.purchase_request_item_id
         reason = request.data.get('reason') or request.query_params.get('reason') or 'Admin Void Voucher'
         
         log_audit_event(
@@ -6668,7 +6979,9 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
             reason=reason,
             request=request
         )
-        return super().destroy(request, *args, **kwargs)
+        response = super().destroy(request, *args, **kwargs)
+        _sync_purchase_request_items([pr_item_id])
+        return response
 
 
 def get_store_notification_recipients():
@@ -6676,6 +6989,471 @@ def get_store_notification_recipients():
     if store_managers.exists():
         return store_managers
     return User.objects.filter(role='admin', is_active=True)
+
+
+class StorePurchaseRequestViewSet(viewsets.ModelViewSet):
+    """
+    Method A Store Purchase Request workflow:
+    Store Manager raises indent -> Tally Operator logs Tally PO # -> Material In clears PO qty -> Tally XML export.
+    """
+    queryset = StorePurchaseRequest.objects.all()
+    serializer_class = StorePurchaseRequestSerializer
+    permission_classes = [IsAuthenticated, IsStoreOrTally]
+
+    def get_permissions(self):
+        if self.action in ('list', 'retrieve', 'open_pos', 'summary'):
+            return [IsAuthenticated(), IsStoreOrTally()]
+        if self.action in ('create', 'update', 'partial_update', 'cancel'):
+            return [IsAuthenticated(), IsStoreManager()]
+        if self.action in ('issue_po', 'reject'):
+            return [IsAuthenticated(), IsTallyOperator()]
+        if self.action == 'destroy':
+            return [IsAuthenticated(), IsAdmin()]
+        return [IsAuthenticated(), IsStoreOrTally()]
+
+    def _get_items_prefetch(self):
+        return Prefetch(
+            'items',
+            queryset=StorePurchaseRequestItem.objects.select_related(
+                'item', 'supplier', 'po_issued_by'
+            ).annotate(
+                received_qty_sum=Coalesce(Sum('inward_receipts__qty'), Decimal('0.000'))
+            ).order_by('created_at'),
+        )
+
+    def get_queryset(self):
+        qs = StorePurchaseRequest.objects.select_related(
+            'requested_by', 'rejected_by', 'production_unit'
+        ).prefetch_related(self._get_items_prefetch()).order_by('-created_at')
+
+        status_param = (self.request.query_params.get('status') or '').strip().lower()
+        urgency_param = (self.request.query_params.get('urgency') or '').strip().lower()
+        unit_id = self.request.query_params.get('production_unit')
+        tally_company = self.request.query_params.get('tally_company')
+        search = (self.request.query_params.get('search') or '').strip()
+
+        if status_param and status_param != 'all':
+            if status_param == 'active':
+                qs = qs.filter(status__in=[
+                    StorePurchaseRequestStatus.PENDING_TALLY,
+                    StorePurchaseRequestStatus.PO_ISSUED,
+                    StorePurchaseRequestStatus.PARTIAL_RECEIVED,
+                ])
+            else:
+                qs = qs.filter(status=status_param)
+        if urgency_param and urgency_param != 'all':
+            qs = qs.filter(urgency=urgency_param)
+        if unit_id:
+            qs = qs.filter(production_unit_id=unit_id)
+        if tally_company:
+            norm_comp = normalize_tally_company(tally_company) or tally_company
+            qs = qs.filter(items__tally_company=norm_comp).distinct()
+        if search:
+            qs = qs.filter(
+                Q(request_no__icontains=search) |
+                Q(remarks__icontains=search) |
+                Q(requested_by__username__icontains=search) |
+                Q(requested_by__first_name__icontains=search) |
+                Q(items__item__item_name__icontains=search) |
+                Q(items__item__item_code__icontains=search) |
+                Q(items__tally_po_no__icontains=search) |
+                Q(items__supplier__name__icontains=search)
+            ).distinct()
+        return qs
+
+    def list(self, request, *args, **kwargs):
+        if request.query_params.get('nopage') == 'true':
+            qs = self.filter_queryset(self.get_queryset())
+            serializer = self.get_serializer(qs, many=True)
+            return Response(serializer.data)
+        return super().list(request, *args, **kwargs)
+
+    @action(detail=False, methods=['get'], url_path='summary')
+    def summary(self, request):
+        counts_raw = StorePurchaseRequest.objects.values('status').annotate(c=Count('id'))
+        counts = {row['status']: row['c'] for row in counts_raw}
+        open_po_lines = StorePurchaseRequestItem.objects.filter(
+            line_status__in=[
+                StorePurchaseRequestItemStatus.PO_ISSUED,
+                StorePurchaseRequestItemStatus.PARTIAL_RECEIVED,
+            ]
+        ).exclude(
+            request__status__in=[StorePurchaseRequestStatus.CANCELLED, StorePurchaseRequestStatus.REJECTED]
+        ).count()
+        return Response({
+            'pending_tally': counts.get(StorePurchaseRequestStatus.PENDING_TALLY, 0),
+            'po_issued': counts.get(StorePurchaseRequestStatus.PO_ISSUED, 0),
+            'partial_received': counts.get(StorePurchaseRequestStatus.PARTIAL_RECEIVED, 0),
+            'received': counts.get(StorePurchaseRequestStatus.RECEIVED, 0),
+            'rejected': counts.get(StorePurchaseRequestStatus.REJECTED, 0),
+            'cancelled': counts.get(StorePurchaseRequestStatus.CANCELLED, 0),
+            'open_po_lines': open_po_lines,
+        })
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        data = request.data if isinstance(request.data, dict) else {}
+        raw_items = data.get('items')
+        if not raw_items and data.get('item'):
+            raw_items = [{
+                'item': data.get('item'),
+                'requested_qty': data.get('requested_qty'),
+                'unit': data.get('unit'),
+                'remark': data.get('remark') or '',
+            }]
+
+        if not raw_items or not isinstance(raw_items, list):
+            return Response({'items': ['At least one store item is required for a Purchase Request.']}, status=status.HTTP_400_BAD_REQUEST)
+
+        urgency = (data.get('urgency') or StorePurchaseRequestUrgency.NORMAL).strip().lower()
+        if urgency not in dict(StorePurchaseRequestUrgency.choices):
+            urgency = StorePurchaseRequestUrgency.NORMAL
+
+        production_unit = None
+        unit_id = data.get('production_unit')
+        if unit_id:
+            try:
+                production_unit = ProductionUnit.objects.get(id=unit_id)
+            except (ProductionUnit.DoesNotExist, ValueError):
+                return Response({'production_unit': ['Selected Factory Unit does not exist.']}, status=status.HTTP_400_BAD_REQUEST)
+
+        validated_lines = []
+        row_errors = []
+        for idx, row in enumerate(raw_items):
+            if not isinstance(row, dict):
+                row_errors.append({'row': idx + 1, 'errors': {'item': 'Invalid item payload.'}})
+                continue
+            r_err = {}
+            s_item = None
+            if not row.get('item'):
+                r_err['item'] = 'Store item is required.'
+            else:
+                try:
+                    s_item = StoreItem.objects.get(id=row.get('item'))
+                except (StoreItem.DoesNotExist, ValueError):
+                    r_err['item'] = 'Selected store item does not exist.'
+
+            qty = None
+            try:
+                qty = Decimal(str(row.get('requested_qty')))
+                if qty <= Decimal('0'):
+                    r_err['requested_qty'] = 'Requested quantity must be greater than 0.'
+                elif qty > Decimal('10000000'):
+                    r_err['requested_qty'] = 'Quantity exceeds maximum limit.'
+            except Exception:
+                r_err['requested_qty'] = 'Valid requested quantity is required.'
+
+            if r_err:
+                row_errors.append({'row': idx + 1, 'errors': r_err})
+            elif s_item:
+                resolved_unit = (row.get('unit') or '').strip() or s_item.tally_unit or s_item.unit or 'No.'
+                validated_lines.append({
+                    'item': s_item,
+                    'requested_qty': qty,
+                    'unit': resolved_unit[:30],
+                    'remark': (row.get('remark') or '').strip() or None,
+                })
+
+        if row_errors:
+            return Response({'detail': 'Validation failed for purchase request items.', 'row_errors': row_errors}, status=status.HTTP_400_BAD_REQUEST)
+
+        year = timezone.now().strftime('%Y')
+        base_seq = StorePurchaseRequest.objects.filter(request_no__startswith=f"SPR-{year}-").count() + 1
+        req_no = f"SPR-{year}-{base_seq:04d}"
+        while StorePurchaseRequest.objects.filter(request_no=req_no).exists():
+            base_seq += 1
+            req_no = f"SPR-{year}-{base_seq:04d}"
+
+        pr = StorePurchaseRequest.objects.create(
+            request_no=req_no,
+            requested_by=request.user,
+            production_unit=production_unit,
+            urgency=urgency,
+            status=StorePurchaseRequestStatus.PENDING_TALLY,
+            remarks=(data.get('remarks') or data.get('purpose') or '').strip() or None,
+        )
+        for line in validated_lines:
+            StorePurchaseRequestItem.objects.create(
+                request=pr,
+                item=line['item'],
+                requested_qty=line['requested_qty'],
+                unit=line['unit'],
+                remark=line['remark'],
+            )
+
+        requester_label = request.user.get_full_name() or request.user.username
+        item_preview = validated_lines[0]['item'].item_name
+        extra_count = len(validated_lines) - 1
+        summary_label = f"{item_preview}" + (f" (+{extra_count} more)" if extra_count > 0 else "")
+        for u in get_tally_notification_recipients():
+            if u.id != request.user.id:
+                Notification.objects.create(
+                    user=u,
+                    title=f"New Store Purchase Request #{pr.request_no}",
+                    message=f"{requester_label} requested {summary_label} [{urgency.upper()}]. Assign Tally PO in Tally Portal.",
+                    category="inventory",
+                    link="/tally-portal",
+                )
+
+        fresh_pr = self.get_queryset().get(id=pr.id)
+        return Response(StorePurchaseRequestSerializer(fresh_pr).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='issue-po')
+    @transaction.atomic
+    def issue_po(self, request, pk=None):
+        pr = self.get_object()
+        if pr.status == StorePurchaseRequestStatus.CANCELLED:
+            return Response({'detail': 'Cannot assign a PO to a cancelled request.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        data = request.data if isinstance(request.data, dict) else {}
+        header_supplier_id = data.get('supplier')
+        header_po_no = (data.get('tally_po_no') or '').strip() or None
+        header_company = normalize_tally_company(data.get('tally_company'))
+        header_po_date_raw = data.get('po_date')
+        header_due_date_raw = data.get('po_due_date')
+
+        items_payload = data.get('items')
+        existing_lines = {str(it.id): it for it in pr.items.select_related('item', 'supplier').all()}
+        if not existing_lines:
+            return Response({'detail': 'This purchase request has no line items.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not items_payload:
+            if not header_supplier_id or not header_po_no:
+                return Response({'detail': 'Please select a Supplier and enter a Tally PO Number.'}, status=status.HTTP_400_BAD_REQUEST)
+            items_payload = [
+                {
+                    'id': str(line.id),
+                    'supplier': header_supplier_id,
+                    'tally_po_no': header_po_no,
+                    'tally_company': header_company,
+                    'approved_qty': line.approved_qty if line.approved_qty is not None else line.requested_qty,
+                    'expected_rate': line.expected_rate,
+                    'po_date': header_po_date_raw,
+                    'po_due_date': header_due_date_raw,
+                }
+                for line in existing_lines.values()
+                if line.line_status != StorePurchaseRequestItemStatus.REJECTED
+            ]
+
+        updated_po_numbers = []
+        row_errors = []
+        supplier_cache = {}
+        now = timezone.now()
+
+        for idx, entry in enumerate(items_payload):
+            if not isinstance(entry, dict) or entry.get('skip'):
+                continue
+            line_id = str(entry.get('id') or '').strip()
+            line = existing_lines.get(line_id)
+            if not line:
+                row_errors.append({'row': idx + 1, 'errors': {'id': 'Invalid purchase request item line ID.'}})
+                continue
+
+            r_err = {}
+            sup_id = entry.get('supplier') or header_supplier_id
+            supplier_obj = None
+            if not sup_id:
+                r_err['supplier'] = 'Supplier is required.'
+            else:
+                if str(sup_id) in supplier_cache:
+                    supplier_obj = supplier_cache[str(sup_id)]
+                else:
+                    try:
+                        supplier_obj = Supplier.objects.get(id=sup_id)
+                        supplier_cache[str(sup_id)] = supplier_obj
+                    except (Supplier.DoesNotExist, ValueError):
+                        r_err['supplier'] = 'Selected supplier does not exist.'
+
+            po_no = (entry.get('tally_po_no') or header_po_no or '').strip()
+            if not po_no:
+                r_err['tally_po_no'] = 'Tally PO Number is required (e.g. MPO/26-27/PEPL-02082).'
+            elif len(po_no) > 100:
+                r_err['tally_po_no'] = 'Tally PO Number cannot exceed 100 characters.'
+
+            approved_qty_raw = entry.get('approved_qty')
+            approved_qty = line.approved_qty
+            if approved_qty_raw not in (None, ''):
+                try:
+                    approved_qty = Decimal(str(approved_qty_raw))
+                    if approved_qty <= Decimal('0'):
+                        r_err['approved_qty'] = 'Approved PO quantity must be greater than 0.'
+                except Exception:
+                    r_err['approved_qty'] = 'Valid numeric approved quantity is required.'
+            elif approved_qty is None:
+                approved_qty = line.requested_qty
+
+            expected_rate = line.expected_rate
+            rate_raw = entry.get('expected_rate')
+            if rate_raw not in (None, ''):
+                try:
+                    expected_rate = Decimal(str(rate_raw))
+                    if expected_rate < Decimal('0'):
+                        r_err['expected_rate'] = 'Rate cannot be negative.'
+                except Exception:
+                    r_err['expected_rate'] = 'Valid numeric rate is required.'
+
+            po_date_val, po_date_err = _parse_iso_date_or_default(
+                entry.get('po_date') or header_po_date_raw,
+                line.po_date or timezone.localdate(),
+                'PO Date',
+            )
+            if po_date_err:
+                r_err['po_date'] = po_date_err
+
+            due_raw = entry.get('po_due_date') if 'po_due_date' in entry else header_due_date_raw
+            po_due_val, po_due_err = _parse_iso_date_or_default(due_raw, line.po_due_date, 'PO Due Date')
+            if po_due_err:
+                r_err['po_due_date'] = po_due_err
+
+            if r_err:
+                row_errors.append({'row': idx + 1, 'item_name': line.item.item_name, 'errors': r_err})
+                continue
+
+            resolved_company = infer_tally_company(
+                po_no,
+                normalize_tally_company(entry.get('tally_company')) or header_company or line.tally_company,
+            )
+
+            line.supplier = supplier_obj
+            line.tally_po_no = po_no
+            line.tally_company = resolved_company
+            line.approved_qty = approved_qty
+            line.expected_rate = expected_rate
+            line.po_date = po_date_val
+            line.po_due_date = po_due_val
+            line.po_issued_by = request.user
+            line.po_issued_at = now
+            line.rejection_reason = None
+            if line.line_status == StorePurchaseRequestItemStatus.REJECTED:
+                line.line_status = StorePurchaseRequestItemStatus.PO_ISSUED
+            line.save()
+            line.recalculate_status(save=True)
+            updated_po_numbers.append(po_no)
+
+        if row_errors:
+            return Response({'detail': 'Validation failed for PO assignment.', 'row_errors': row_errors}, status=status.HTTP_400_BAD_REQUEST)
+        if not updated_po_numbers:
+            return Response({'detail': 'No eligible items were selected for PO assignment.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        pr.rejected_by = None
+        pr.rejected_at = None
+        pr.rejection_reason = None
+        pr.save(update_fields=['rejected_by', 'rejected_at', 'rejection_reason', 'updated_at'])
+        pr.recalculate_status(save=True)
+
+        unique_pos = ', '.join(dict.fromkeys(updated_po_numbers))
+        recipient_users = {}
+        if pr.requested_by and pr.requested_by_id != request.user.id:
+            recipient_users[pr.requested_by_id] = pr.requested_by
+        for u in get_store_notification_recipients():
+            if u.id != request.user.id:
+                recipient_users[u.id] = u
+        for u in recipient_users.values():
+            Notification.objects.create(
+                user=u,
+                title=f"Tally PO Issued for #{pr.request_no}",
+                message=f"Tally PO {unique_pos} assigned for PR #{pr.request_no}. Ready to receive against Open PO in Material In.",
+                category="inventory",
+                link="/store-management/material-in" if u.role == 'store_manager' else "/store-management",
+            )
+
+        fresh_pr = self.get_queryset().get(id=pr.id)
+        return Response(StorePurchaseRequestSerializer(fresh_pr).data)
+
+    @action(detail=True, methods=['post'], url_path='reject')
+    @transaction.atomic
+    def reject(self, request, pk=None):
+        pr = self.get_object()
+        if StoreMaterialIn.objects.filter(purchase_request_item__request=pr).exists():
+            return Response(
+                {'detail': 'Cannot reject a Purchase Request that already has Material In receipts.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        reason = (request.data.get('reason') or 'Rejected by Tally / Purchase Team').strip()
+        pr.status = StorePurchaseRequestStatus.REJECTED
+        pr.rejection_reason = reason
+        pr.rejected_by = request.user
+        pr.rejected_at = timezone.now()
+        pr.save(update_fields=['status', 'rejection_reason', 'rejected_by', 'rejected_at', 'updated_at'])
+        pr.items.update(line_status=StorePurchaseRequestItemStatus.REJECTED, rejection_reason=reason)
+
+        recipient_users = {}
+        if pr.requested_by and pr.requested_by_id != request.user.id:
+            recipient_users[pr.requested_by_id] = pr.requested_by
+        for u in get_store_notification_recipients():
+            if u.id != request.user.id:
+                recipient_users[u.id] = u
+        for u in recipient_users.values():
+            Notification.objects.create(
+                user=u,
+                title=f"Purchase Request #{pr.request_no} Rejected",
+                message=f"PR #{pr.request_no} was rejected: {reason}",
+                category="inventory",
+                link="/store-management",
+            )
+
+        fresh_pr = self.get_queryset().get(id=pr.id)
+        return Response(StorePurchaseRequestSerializer(fresh_pr).data)
+
+    @action(detail=True, methods=['post'], url_path='cancel')
+    @transaction.atomic
+    def cancel(self, request, pk=None):
+        pr = self.get_object()
+        if StoreMaterialIn.objects.filter(purchase_request_item__request=pr).exists():
+            return Response(
+                {'detail': 'Cannot cancel a Purchase Request that already has Material In receipts.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        pr.status = StorePurchaseRequestStatus.CANCELLED
+        pr.save(update_fields=['status', 'updated_at'])
+        fresh_pr = self.get_queryset().get(id=pr.id)
+        return Response(StorePurchaseRequestSerializer(fresh_pr).data)
+
+    @action(detail=False, methods=['get'], url_path='open-pos')
+    def open_pos(self, request):
+        """Return issued / partially-received Tally PO lines ready for Material In auto-fill."""
+        qs = StorePurchaseRequestItem.objects.select_related(
+            'request', 'request__requested_by', 'request__production_unit',
+            'item', 'supplier', 'po_issued_by',
+        ).annotate(
+            received_qty_sum=Coalesce(Sum('inward_receipts__qty'), Decimal('0.000'))
+        ).filter(
+            line_status__in=[
+                StorePurchaseRequestItemStatus.PO_ISSUED,
+                StorePurchaseRequestItemStatus.PARTIAL_RECEIVED,
+            ]
+        ).exclude(
+            request__status__in=[StorePurchaseRequestStatus.CANCELLED, StorePurchaseRequestStatus.REJECTED]
+        ).order_by('-po_issued_at', '-created_at')
+
+        supplier_id = request.query_params.get('supplier')
+        tally_company = request.query_params.get('tally_company')
+        unit_id = request.query_params.get('production_unit')
+        search = (request.query_params.get('search') or '').strip()
+        include_completed = str(request.query_params.get('include_completed', '')).lower() in ('true', '1', 'yes')
+
+        if supplier_id:
+            qs = qs.filter(supplier_id=supplier_id)
+        if unit_id:
+            qs = qs.filter(request__production_unit_id=unit_id)
+        if tally_company:
+            norm_comp = normalize_tally_company(tally_company) or tally_company
+            qs = qs.filter(tally_company=norm_comp)
+        if search:
+            qs = qs.filter(
+                Q(tally_po_no__icontains=search) |
+                Q(request__request_no__icontains=search) |
+                Q(item__item_name__icontains=search) |
+                Q(item__item_code__icontains=search) |
+                Q(supplier__name__icontains=search)
+            )
+
+        rows = list(qs)
+        if not include_completed:
+            rows = [r for r in rows if r.remaining_qty > Decimal('0')]
+
+        data = StorePurchaseRequestOpenPOSerializer(rows, many=True).data
+        return Response({'count': len(data), 'results': data})
 
 
 class StoreDailyIssueViewSet(viewsets.ModelViewSet):
@@ -8529,11 +9307,13 @@ class StoreExcelImportView(APIView):
                         runtime_items[code.upper()] = existing
                         runtime_items[self._clean_key(name)] = existing
                     else:
+                        unit_clean = canonicalize_store_unit(it['unit']) or 'No.'
                         new_item = StoreItem.objects.create(
                             item_code=code,
                             item_name=name,
                             category=default_cat,
-                            unit=it['unit'],
+                            unit=unit_clean[:30],
+                            tally_unit=unit_clean,
                             base_rate=it['rate'],
                             current_rate=it['rate'],
                             default_status=it['status']
@@ -8852,12 +9632,14 @@ class StoreExcelImportView(APIView):
                     cat = self._get_or_create_category(cat_name, cat_name_map, cat_code_map, existing_cat_codes) if cat_name else default_cat
 
                     existing_item = items_by_code.get(item_code.upper()) or items_by_name.get(self._clean_key(item_name))
+                    canonical_unit = canonicalize_store_unit(unit) or 'No.'
                     if not existing_item:
                         new_item = StoreItem.objects.create(
                             item_code=item_code,
                             item_name=item_name,
                             category=cat,
-                            unit=unit,
+                            unit=canonical_unit[:30],
+                            tally_unit=canonical_unit,
                             base_rate=rate,
                             current_rate=rate,
                             default_status=default_status,
@@ -8877,8 +9659,9 @@ class StoreExcelImportView(APIView):
                         if cat and existing_item.category != cat:
                             existing_item.category = cat
                             changed = True
-                        if unit and existing_item.unit != unit:
-                            existing_item.unit = unit
+                        if canonical_unit and (existing_item.unit != canonical_unit[:30] or existing_item.tally_unit != canonical_unit):
+                            existing_item.unit = canonical_unit[:30]
+                            existing_item.tally_unit = canonical_unit
                             changed = True
                         if rate > 0 and existing_item.base_rate != rate:
                             existing_item.base_rate = rate
@@ -9358,11 +10141,13 @@ def _filter_material_in_for_tally(request_params):
 
 
 def _serialize_tally_bill(bill):
+    sup = bill.get('supplier')
     return {
         'bill_key': bill['bill_key'],
         'supplier_id': bill['supplier_id'],
         'supplier_name': bill['supplier_name'],
         'tally_ledger_name': bill['tally_ledger_name'],
+        'raw_tally_ledger_name': (sup.tally_ledger_name or '') if sup else '',
         'tally_short_code': bill['tally_short_code'],
         'bill_no': bill['bill_no'],
         'tally_voucher_no': bill['tally_voucher_no'],
@@ -9386,14 +10171,22 @@ def _serialize_tally_bill(bill):
                 'item_code': r.item.item_code if r.item else '',
                 'item_name': r.item.item_name if r.item else '',
                 'tally_item_name': (r.item.tally_item_name or r.item.item_name) if r.item else '',
+                'raw_tally_item_name': (r.item.tally_item_name or '') if r.item else '',
                 'unit': r.unit,
                 'tally_unit': (r.item.tally_unit or r.unit) if r.item else r.unit,
+                'raw_tally_unit': (r.item.tally_unit or '') if r.item else '',
+                'needs_unit_mapping': bool(
+                    r.item
+                    and not (r.item.tally_unit or '').strip()
+                    and resolve_tally_unit(r.item, r.unit).lower() in UNMAPPED_ERP_ONLY_UNITS
+                ),
                 'qty': float(r.qty),
                 'bill_rate': float(r.bill_rate),
                 'total_amount': float(r.total_amount),
                 'production_unit_id': str(r.production_unit_id) if r.production_unit_id else None,
                 'production_unit_name': r.production_unit.name if r.production_unit else '',
                 'tally_godown_name': (r.production_unit.tally_godown_name or r.production_unit.name) if r.production_unit else '',
+                'raw_tally_godown_name': (r.production_unit.tally_godown_name or '') if r.production_unit else '',
                 'tally_po_no': r.tally_po_no or '',
                 'tally_po_due_date': r.tally_po_due_date.strftime('%Y-%m-%d') if r.tally_po_due_date else None,
                 'tally_company': r.tally_company or '',
@@ -9405,7 +10198,7 @@ def _serialize_tally_bill(bill):
 
 
 class StoreTallyBillsPreviewView(APIView):
-    permission_classes = [IsAuthenticated, IsStoreManager]
+    permission_classes = [IsAuthenticated, IsTallyOperator]
 
     def get(self, request):
         company_filter = (request.query_params.get('company') or 'all').strip()
@@ -9445,7 +10238,7 @@ class StoreTallyBillsPreviewView(APIView):
 
 
 class StoreTallyExportXMLView(APIView):
-    permission_classes = [IsAuthenticated, IsStoreManager]
+    permission_classes = [IsAuthenticated, IsTallyOperator]
 
     def post(self, request):
         data = request.data if isinstance(request.data, dict) else {}
@@ -9541,14 +10334,15 @@ class StoreTallyExportXMLView(APIView):
 
 
 class StoreTallyMappingStatusView(APIView):
-    permission_classes = [IsAuthenticated, IsStoreManager]
+    permission_classes = [IsAuthenticated, IsTallyOperator]
 
     def get(self, request):
-        return Response(get_tally_mapping_summary())
+        search = request.query_params.get('search')
+        return Response(get_tally_mapping_summary(search=search))
 
 
 class StoreTallyMasterTemplateView(APIView):
-    permission_classes = [IsAuthenticated, IsStoreManager]
+    permission_classes = [IsAuthenticated, IsTallyOperator]
 
     def get(self, request):
         xlsx_bytes = build_tally_master_mapping_workbook()
@@ -9561,7 +10355,7 @@ class StoreTallyMasterTemplateView(APIView):
 
 
 class StoreTallyMasterImportView(APIView):
-    permission_classes = [IsAuthenticated, IsStoreManager]
+    permission_classes = [IsAuthenticated, IsTallyOperator]
 
     def post(self, request):
         file_obj = request.FILES.get('file')

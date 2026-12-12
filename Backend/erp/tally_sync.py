@@ -50,6 +50,23 @@ DEFAULT_TALLY_PURCHASE_LEDGER = 'Purchase'
 # Units that only make sense in ERP and should be mapped to Tally UOM (e.g. No.)
 UNMAPPED_ERP_ONLY_UNITS = {'pcs', 'pc', 'piece', 'pieces', 'meter', 'meters'}
 
+LEGACY_UNIT_TO_TALLY = {
+    'pcs': 'No.',
+    'pc': 'No.',
+    'piece': 'No.',
+    'pieces': 'No.',
+    'meter': 'Mtr',
+    'meters': 'Mtr',
+}
+
+
+def canonicalize_store_unit(raw_unit):
+    """Map legacy ERP-only unit labels ('pcs', 'meter') to Tally UOMs ('No.', 'Mtr')."""
+    val = (raw_unit or '').strip()
+    if not val:
+        return ''
+    return LEGACY_UNIT_TO_TALLY.get(val.lower(), val)
+
 
 def normalize_tally_company(raw_val):
     """Normalize arbitrary company aliases to canonical 'PEPL (Str)' or 'PE (Str)'."""
@@ -796,9 +813,12 @@ def import_tally_masters_from_xml(xml_bytes, auto_suggest_short_codes=False):
         item = item_by_key.get(key)
         if item:
             item.tally_item_name = name
+            update_fields = ['tally_item_name', 'updated_at']
             if tally_unit:
                 item.tally_unit = tally_unit
-            item.save(update_fields=['tally_item_name', 'tally_unit', 'updated_at'])
+                item.unit = tally_unit[:30]
+                update_fields.extend(['tally_unit', 'unit'])
+            item.save(update_fields=update_fields)
             stats['items_updated'] += 1
         else:
             base_code = f"TL-{re.sub(r'[^A-Z0-9]', '', name.upper())[:12]}" or 'TL-ITEM'
@@ -813,7 +833,7 @@ def import_tally_masters_from_xml(xml_bytes, auto_suggest_short_codes=False):
                 item_code=code,
                 item_name=name.strip(),
                 category=cat_obj,
-                unit=tally_unit or 'pcs',
+                unit=(tally_unit[:30] if tally_unit else 'pcs'),
                 tally_item_name=name,
                 tally_unit=tally_unit or None,
             )
@@ -965,11 +985,14 @@ def import_tally_masters_from_excel(file_obj):
                     item = by_name.get(tally_name.lower())
 
                 if item:
+                    update_fields = ['tally_item_name', 'tally_unit', 'updated_at']
                     if tally_name:
                         item.tally_item_name = tally_name
                     if tally_unit:
                         item.tally_unit = tally_unit
-                    item.save(update_fields=['tally_item_name', 'tally_unit', 'updated_at'])
+                        item.unit = tally_unit[:30]
+                        update_fields.append('unit')
+                    item.save(update_fields=update_fields)
                     stats['items_updated'] += 1
                 elif item_name or tally_name:
                     final_name = item_name or tally_name
@@ -986,13 +1009,18 @@ def import_tally_masters_from_excel(file_obj):
                         rate_dec = Decimal(rate_raw) if rate_raw else Decimal('0.00')
                     except Exception:
                         rate_dec = Decimal('0.00')
+                    resolved_tally_unit = tally_unit or (
+                        canonicalize_store_unit(erp_unit)
+                        if erp_unit and erp_unit.lower() not in UNMAPPED_ERP_ONLY_UNITS
+                        else None
+                    )
                     new_item = StoreItem.objects.create(
                         item_code=final_code,
                         item_name=final_name,
                         category=cat_obj,
-                        unit=erp_unit or tally_unit or 'pcs',
+                        unit=(resolved_tally_unit[:30] if resolved_tally_unit else (erp_unit or 'pcs')),
                         tally_item_name=tally_name or final_name,
-                        tally_unit=tally_unit or None,
+                        tally_unit=resolved_tally_unit,
                         base_rate=rate_dec,
                         current_rate=rate_dec,
                     )
@@ -1025,13 +1053,15 @@ def import_tally_masters_from_excel(file_obj):
     return stats
 
 
-def get_tally_mapping_summary():
+def get_tally_mapping_summary(search=None):
     """Return unmapped counts and lists so admins can quickly close gaps before export."""
     suppliers_qs = Supplier.objects.all().order_by('name')
     items_qs = StoreItem.objects.filter(is_active=True).order_by('item_code')
     units_qs = ProductionUnit.objects.filter(is_active=True).order_by('unit_code')
 
-    unmapped_suppliers = [
+    q = (search or '').strip().lower()
+
+    all_unmapped_suppliers = [
         {
             'id': str(s.id),
             'name': s.name,
@@ -1044,7 +1074,7 @@ def get_tally_mapping_summary():
         if not (s.tally_short_code or '').strip() or not (s.tally_ledger_name or '').strip()
     ]
 
-    unmapped_items = [
+    all_unmapped_items = [
         {
             'id': str(it.id),
             'item_code': it.item_code,
@@ -1052,14 +1082,20 @@ def get_tally_mapping_summary():
             'unit': it.unit,
             'tally_item_name': it.tally_item_name or '',
             'tally_unit': it.tally_unit or '',
-            'missing_tally_unit': not bool((it.tally_unit or '').strip()),
+            'missing_tally_unit': (
+                not bool((it.tally_unit or '').strip())
+                or (it.unit or '').strip().lower() in UNMAPPED_ERP_ONLY_UNITS
+            ),
             'missing_tally_name': not bool((it.tally_item_name or '').strip()),
         }
         for it in items_qs
-        if not (it.tally_unit or '').strip() or not (it.tally_item_name or '').strip()
+        if not (it.tally_unit or '').strip()
+        or (it.unit or '').strip().lower() in UNMAPPED_ERP_ONLY_UNITS
+        or not (it.tally_item_name or '').strip()
     ]
+    all_unmapped_items.sort(key=lambda x: (not x['missing_tally_unit'], x['item_code'] or ''))
 
-    unmapped_units = [
+    all_unmapped_units = [
         {
             'id': str(u.id),
             'unit_code': u.unit_code,
@@ -1070,14 +1106,37 @@ def get_tally_mapping_summary():
         if not (u.tally_godown_name or '').strip()
     ]
 
+    if q:
+        filtered_suppliers = [
+            s for s in all_unmapped_suppliers
+            if q in s['name'].lower() or q in s['tally_ledger_name'].lower() or q in s['tally_short_code'].lower()
+        ]
+        filtered_items = [
+            it for it in all_unmapped_items
+            if (
+                q in it['item_code'].lower()
+                or q in it['item_name'].lower()
+                or q in it['tally_item_name'].lower()
+                or q in (it['unit'] or '').lower()
+            )
+        ]
+        filtered_units = [
+            u for u in all_unmapped_units
+            if q in u['name'].lower() or q in (u['unit_code'] or '').lower() or q in u['tally_godown_name'].lower()
+        ]
+    else:
+        filtered_suppliers = all_unmapped_suppliers
+        filtered_items = all_unmapped_items
+        filtered_units = all_unmapped_units
+
     return {
         'suppliers_total': suppliers_qs.count(),
-        'suppliers_unmapped_count': len(unmapped_suppliers),
-        'unmapped_suppliers': unmapped_suppliers[:100],
+        'suppliers_unmapped_count': len(all_unmapped_suppliers),
+        'unmapped_suppliers': filtered_suppliers[:100],
         'items_total': items_qs.count(),
-        'items_unmapped_count': len(unmapped_items),
-        'unmapped_items': unmapped_items[:100],
+        'items_unmapped_count': len(all_unmapped_items),
+        'unmapped_items': filtered_items[:100],
         'units_total': units_qs.count(),
-        'units_unmapped_count': len(unmapped_units),
-        'unmapped_units': unmapped_units,
+        'units_unmapped_count': len(all_unmapped_units),
+        'unmapped_units': filtered_units,
     }

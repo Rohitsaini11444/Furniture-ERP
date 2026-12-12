@@ -4,18 +4,19 @@ import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
 import {
   Users, UserPlus, Edit2, Trash2, X, ChevronDown, Key, Search, Warehouse,
-  Shield, Briefcase, Hammer, CheckCircle, AlertCircle, Monitor, UserCheck, ShoppingBag, Eye, EyeOff
+  Shield, Briefcase, Hammer, CheckCircle, AlertCircle, Monitor, UserCheck, ShoppingBag, Eye, EyeOff, ClipboardCheck
 } from 'lucide-react';
 import { TableSkeleton } from '../components/TableSkeleton';
 import CustomSelect from '../components/CustomSelect';
 import Pagination from '../components/Pagination';
 
 const ROLE_CONFIG = {
-  admin:         { label: 'Admin',         color: '#8b5a2b', badge: 'admin-badge',         icon: Shield },
-  supervisor:    { label: 'Supervisor',    color: '#a855f7', badge: 'supervisor-badge',    icon: Briefcase },
-  contractor:    { label: 'Contractor',    color: '#22c55e', badge: 'contractor-badge',    icon: Hammer },
-  store_manager: { label: 'Store Manager', color: '#ea580c', badge: 'store-manager-badge', icon: Warehouse },
-  merchant:      { label: 'Merchant',      color: '#2563eb', badge: 'merchant-badge',      icon: ShoppingBag },
+  admin:          { label: 'Admin',          color: '#8b5a2b', badge: 'admin-badge',          icon: Shield },
+  supervisor:     { label: 'Supervisor',     color: '#a855f7', badge: 'supervisor-badge',     icon: Briefcase },
+  contractor:     { label: 'Contractor',     color: '#22c55e', badge: 'contractor-badge',     icon: Hammer },
+  store_manager:  { label: 'Store Manager',  color: '#ea580c', badge: 'store-manager-badge',  icon: Warehouse },
+  tally_operator: { label: 'Tally Operator', color: '#0f766e', badge: 'tally-operator-badge', icon: ClipboardCheck },
+  merchant:       { label: 'Merchant',       color: '#2563eb', badge: 'merchant-badge',       icon: ShoppingBag },
 };
 
 const BATCH_LABELS = {
@@ -277,11 +278,12 @@ export default function UserManagement() {
   };
 
   const groupedUsers = {
-    admin:         users.filter((u) => u.role === 'admin'),
-    supervisor:    users.filter((u) => u.role === 'supervisor'),
-    contractor:    users.filter((u) => u.role === 'contractor'),
-    store_manager: users.filter((u) => u.role === 'store_manager'),
-    merchant:      users.filter((u) => u.role === 'merchant'),
+    admin:          users.filter((u) => u.role === 'admin'),
+    supervisor:     users.filter((u) => u.role === 'supervisor'),
+    contractor:     users.filter((u) => u.role === 'contractor'),
+    store_manager:  users.filter((u) => u.role === 'store_manager'),
+    tally_operator: users.filter((u) => u.role === 'tally_operator'),
+    merchant:       users.filter((u) => u.role === 'merchant'),
   };
 
   if (!isAdmin) {
@@ -378,7 +380,7 @@ export default function UserManagement() {
         {/* Role Filters */}
         <div className="um-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
           <span style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 600 }}>Filter:</span>
-          {['', 'admin', 'supervisor', 'contractor', 'store_manager', 'merchant'].map((r) => {
+          {['', 'admin', 'supervisor', 'contractor', 'store_manager', 'tally_operator', 'merchant'].map((r) => {
             const cfg = ROLE_CONFIG[r];
             const isSel = filterRole === r;
             return (
@@ -468,6 +470,11 @@ export default function UserManagement() {
                       )}
                       {u.role === 'store_manager' && (
                         <span style={{ fontSize: '0.78rem', color: '#ea580c', fontWeight: 600 }}>Store Inventory Lead</span>
+                      )}
+                      {u.role === 'tally_operator' && (
+                        <span className="dept-tag" style={{ backgroundColor: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4' }}>
+                          Tally / PO Desk
+                        </span>
                       )}
                       {u.role === 'merchant' && (
                         <span style={{ fontSize: '0.78rem', color: '#2563eb', fontWeight: 600 }}>Buyer Representative</span>
@@ -707,6 +714,7 @@ export default function UserManagement() {
                     <option value="supervisor">Supervisor (Factory & Quality Lead)</option>
                     <option value="contractor">Contractor (Worker Delegate)</option>
                     <option value="store_manager">Store Manager (Inventory Lead)</option>
+                    <option value="tally_operator">Tally Operator (PO &amp; Tally XML)</option>
                     <option value="merchant">Merchant (Buyer Representative)</option>
                   </CustomSelect>
                 </div>

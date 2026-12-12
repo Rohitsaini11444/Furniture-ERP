@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   ArrowLeft, Save, AlertCircle, CheckCircle, Warehouse, FileText,
-  X, Plus, Trash2, Layers, IndianRupee, Package, Calculator, Check
+  X, Plus, Trash2, Layers, IndianRupee, Package, Calculator, Check, ClipboardCheck, Link2, Unlink
 } from 'lucide-react';
 import api from '../api/axios';
 import SearchableSelect from '../components/SearchableSelect';
@@ -11,7 +11,7 @@ import { FormSkeleton } from '../components/TableSkeleton';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { UnsavedChangesModal } from '../components/UnsavedChangesModal';
 
-const createEmptyRow = (defaultUnit = 'pcs') => ({
+const createEmptyRow = (defaultUnit = 'No.') => ({
   id: `row-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
   item: '',
   qty: '',
@@ -19,8 +19,35 @@ const createEmptyRow = (defaultUnit = 'pcs') => ({
   bill_rate: '',
   total_amount: '',
   tally_po_no: '',
+  tally_po_due_date: '',
+  purchase_request_item: null,
+  purchase_request_no: '',
+  po_remaining_qty: null,
+  po_target_qty: null,
   remark: ''
 });
+
+const buildRowFromOpenPO = (poLine) => {
+  const qtyVal = poLine.remaining_qty ?? poLine.target_qty ?? '';
+  const rateVal = poLine.expected_rate ?? poLine.item_current_rate ?? '';
+  const qNum = parseFloat(qtyVal || 0);
+  const rNum = parseFloat(rateVal || 0);
+  return {
+    ...createEmptyRow(poLine.item_tally_unit || poLine.unit || 'No.'),
+    item: poLine.item,
+    qty: String(qtyVal),
+    unit: poLine.item_tally_unit || poLine.unit || 'No.',
+    bill_rate: String(rateVal),
+    total_amount: (!isNaN(qNum) && !isNaN(rNum) && qNum > 0 && rNum >= 0) ? (qNum * rNum).toFixed(2) : '',
+    tally_po_no: poLine.tally_po_no || '',
+    tally_po_due_date: poLine.po_due_date || '',
+    purchase_request_item: poLine.id,
+    purchase_request_no: poLine.request_no || '',
+    po_remaining_qty: poLine.remaining_qty,
+    po_target_qty: poLine.target_qty,
+    remark: poLine.remark || '',
+  };
+};
 
 const inferTallyCompanyFromPO = (poNo) => {
   if (!poNo) return '';
@@ -37,6 +64,9 @@ export default function StoreMaterialInPage() {
   const [items, setItems] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [units, setUnits] = useState([]);
+  const [openPOs, setOpenPOs] = useState([]);
+  const [poPickerSearch, setPoPickerSearch] = useState('');
+  const [showOpenPOPicker, setShowOpenPOPicker] = useState(true);
   const [loadingData, setLoadingData] = useState(true);
 
   const [formData, setFormData] = useState({
@@ -112,7 +142,7 @@ export default function StoreMaterialInPage() {
               id: 'row-1',
               item: d.item || '',
               qty: d.qty || '',
-              unit: d.unit || 'pcs',
+              unit: d.unit || 'No.',
               bill_rate: d.bill_rate || '',
               total_amount: d.total_amount || '',
               remark: ''
@@ -134,12 +164,15 @@ export default function StoreMaterialInPage() {
     Promise.allSettled([
       api.get('/store/items/', { params: { nopage: true, compact: true } }),
       api.get('/suppliers/', { params: { nopage: true } }),
-      api.get('/production-units/', { params: { nopage: true, ordering: 'created_at' } })
+      api.get('/production-units/', { params: { nopage: true, ordering: 'created_at' } }),
+      api.get('/store/purchase-requests/open-pos/')
     ])
-      .then(([itemsRes, suppRes, unitRes]) => {
+      .then(([itemsRes, suppRes, unitRes, openPoRes]) => {
         const itemData = itemsRes.status === 'fulfilled' ? (itemsRes.value.data.results || itemsRes.value.data || []) : [];
         const suppData = suppRes.status === 'fulfilled' ? (suppRes.value.data.results || suppRes.value.data || []) : [];
         const unitData = unitRes.status === 'fulfilled' ? (unitRes.value.data.results || unitRes.value.data || []) : [];
+        const openPoData = openPoRes.status === 'fulfilled' ? (openPoRes.value.data?.results || []) : [];
+        setOpenPOs(openPoData);
 
         // Sort units chronologically (oldest / first added first e.g. Unit #1)
         const sortedUnits = [...unitData].sort((a, b) => {
@@ -166,6 +199,21 @@ export default function StoreMaterialInPage() {
           }
           return updated;
         });
+
+        const urlPr = new URLSearchParams(window.location.search).get('pr');
+        if (urlPr && openPoData.length > 0) {
+          const matching = openPoData.filter(p => String(p.request) === String(urlPr));
+          if (matching.length > 0) {
+            const firstPo = matching[0];
+            setFormData(prev => ({
+              ...prev,
+              supplier: firstPo.supplier || prev.supplier,
+              production_unit: firstPo.production_unit || prev.production_unit,
+              tally_company: firstPo.tally_company || inferTallyCompanyFromPO(firstPo.tally_po_no) || prev.tally_company,
+              items: matching.map(buildRowFromOpenPO),
+            }));
+          }
+        }
       })
       .catch(err => console.error('Failed to load material in initial data:', err))
       .finally(() => setLoadingData(false));
@@ -226,7 +274,7 @@ export default function StoreMaterialInPage() {
 
       if (selectedItem) {
         target.item = selectedItem.id;
-        target.unit = selectedItem.unit || 'pcs';
+        target.unit = selectedItem.tally_unit || selectedItem.unit || 'No.';
         target.bill_rate = selectedItem.current_rate || selectedItem.base_rate || '';
         const q = parseFloat(target.qty || 0);
         const r = parseFloat(target.bill_rate || 0);
@@ -249,6 +297,63 @@ export default function StoreMaterialInPage() {
       });
     }
   };
+
+  const handleImportOpenPOLines = (poLinesToAdd) => {
+    if (!poLinesToAdd || poLinesToAdd.length === 0) return;
+    setIsDirty(true);
+    const firstPo = poLinesToAdd[0];
+    setFormData(prev => {
+      const existingPrIds = new Set(prev.items.map(it => it.purchase_request_item).filter(Boolean));
+      const newRows = poLinesToAdd
+        .filter(pl => !existingPrIds.has(pl.id))
+        .map(buildRowFromOpenPO);
+
+      if (newRows.length === 0) return prev;
+
+      const hasOnlySingleEmptyRow =
+        prev.items.length === 1 && !prev.items[0].item && !prev.items[0].qty && !prev.items[0].tally_po_no;
+
+      return {
+        ...prev,
+        supplier: firstPo.supplier || prev.supplier,
+        production_unit: firstPo.production_unit || prev.production_unit,
+        tally_company: firstPo.tally_company || inferTallyCompanyFromPO(firstPo.tally_po_no) || prev.tally_company,
+        items: hasOnlySingleEmptyRow ? newRows : [...prev.items, ...newRows],
+      };
+    });
+    setToastNotification({
+      type: 'success',
+      message: `Linked ${poLinesToAdd.length} Open Tally PO line(s) (${firstPo.tally_po_no}).`,
+    });
+  };
+
+  const handleUnlinkPORow = (idx) => {
+    setFormData(prev => {
+      const updated = [...prev.items];
+      updated[idx] = {
+        ...updated[idx],
+        purchase_request_item: null,
+        purchase_request_no: '',
+        po_remaining_qty: null,
+        po_target_qty: null,
+      };
+      return { ...prev, items: updated };
+    });
+  };
+
+  const filteredOpenPOs = useMemo(() => {
+    const q = poPickerSearch.trim().toLowerCase();
+    return openPOs.filter(po => {
+      if (!q) return true;
+      return (
+        (po.tally_po_no || '').toLowerCase().includes(q) ||
+        (po.request_no || '').toLowerCase().includes(q) ||
+        (po.item_name || '').toLowerCase().includes(q) ||
+        (po.item_code || '').toLowerCase().includes(q) ||
+        (po.supplier_name || '').toLowerCase().includes(q)
+      );
+    });
+  }, [openPOs, poPickerSearch]);
 
   // Row field change (qty, bill_rate, remark)
   const handleRowFieldChange = (idx, field, val) => {
@@ -430,9 +535,11 @@ export default function StoreMaterialInPage() {
       items: formData.items.map(r => ({
         item: r.item,
         qty: parseFloat(r.qty),
-        unit: r.unit || 'pcs',
+        unit: r.unit || 'No.',
         bill_rate: parseFloat(r.bill_rate),
         tally_po_no: (r.tally_po_no || '').trim(),
+        tally_po_due_date: r.tally_po_due_date || null,
+        purchase_request_item: r.purchase_request_item || null,
         remark: r.remark || ''
       }))
     };
@@ -601,6 +708,169 @@ export default function StoreMaterialInPage() {
       ) : (
         <form id="store-material-in-form" onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
           
+          {/* OPEN ISSUED TALLY POs PICKER (METHOD A) */}
+          {openPOs.length > 0 && (
+            <div style={{
+              backgroundColor: '#f0fdfa',
+              borderRadius: '14px',
+              border: '1.5px solid #99f6e4',
+              padding: '0.95rem 1.2rem',
+            }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                  <ClipboardCheck size={19} color="#0f766e" />
+                  <div>
+                    <div style={{ fontWeight: 800, fontSize: '0.92rem', color: '#134e4a' }}>
+                      Import from Open Tally PO ({openPOs.length} Line{openPOs.length > 1 ? 's' : ''} Pending Receipt)
+                    </div>
+                    <div style={{ fontSize: '0.75rem', color: '#0f766e' }}>
+                      Click any issued PO issued by the Tally Operator to auto-fill Supplier, Tally PO No., Item &amp; Remaining Qty.
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  {showOpenPOPicker && (
+                    <input
+                      type="text"
+                      value={poPickerSearch}
+                      onChange={e => setPoPickerSearch(e.target.value)}
+                      placeholder="Filter PO #, item, or supplier..."
+                      style={{
+                        padding: '0.38rem 0.65rem',
+                        borderRadius: '8px',
+                        border: '1px solid #99f6e4',
+                        fontSize: '0.79rem',
+                        backgroundColor: '#ffffff',
+                        width: '210px',
+                      }}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowOpenPOPicker(prev => !prev)}
+                    style={{
+                      padding: '0.38rem 0.75rem',
+                      borderRadius: '8px',
+                      border: '1px solid #5eead4',
+                      backgroundColor: '#ffffff',
+                      color: '#0f766e',
+                      fontWeight: 700,
+                      fontSize: '0.78rem',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {showOpenPOPicker ? 'Hide PO Picker' : 'Show Open POs'}
+                  </button>
+                </div>
+              </div>
+
+              {showOpenPOPicker && (
+                <div style={{
+                  marginTop: '0.75rem',
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
+                  gap: '0.6rem',
+                  maxHeight: '220px',
+                  overflowY: 'auto',
+                  paddingRight: '2px',
+                }}>
+                  {filteredOpenPOs.map(poLine => {
+                    const alreadyLinked = formData.items.some(it => String(it.purchase_request_item) === String(poLine.id));
+                    const samePoLines = openPOs.filter(p => p.tally_po_no && p.tally_po_no === poLine.tally_po_no);
+                    return (
+                      <div
+                        key={poLine.id}
+                        style={{
+                          backgroundColor: alreadyLinked ? '#ecfdf5' : '#ffffff',
+                          borderRadius: '10px',
+                          border: alreadyLinked ? '1.5px solid #16a34a' : '1px solid #ccfbf1',
+                          padding: '0.65rem 0.8rem',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          gap: '0.4rem',
+                        }}
+                      >
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
+                            <span style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '0.8rem', color: '#0f172a' }}>
+                              {poLine.tally_po_no}
+                            </span>
+                            {poLine.tally_company && (
+                              <span style={{
+                                fontSize: '0.66rem',
+                                fontWeight: 800,
+                                padding: '1px 6px',
+                                borderRadius: '4px',
+                                backgroundColor: poLine.tally_company === 'PEPL (Str)' ? '#e0e7ff' : '#fef3c7',
+                                color: poLine.tally_company === 'PEPL (Str)' ? '#3730a3' : '#92400e',
+                              }}>
+                                {poLine.tally_company}
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#1e293b', marginTop: '2px' }}>
+                            {poLine.item_name}
+                          </div>
+                          <div style={{ fontSize: '0.73rem', color: '#475569' }}>
+                            {poLine.supplier_name || 'Supplier N/A'} • Req #{poLine.request_no}
+                          </div>
+                          <div style={{ fontSize: '0.73rem', fontWeight: 700, color: '#0f766e', marginTop: '2px' }}>
+                            Remaining: {poLine.remaining_qty} / {poLine.target_qty} {poLine.item_tally_unit || poLine.unit}
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '0.4rem', marginTop: '2px' }}>
+                          <button
+                            type="button"
+                            disabled={alreadyLinked}
+                            onClick={() => handleImportOpenPOLines([poLine])}
+                            style={{
+                              flex: 1,
+                              padding: '0.32rem 0.55rem',
+                              borderRadius: '7px',
+                              border: 'none',
+                              backgroundColor: alreadyLinked ? '#dcfce7' : '#0f766e',
+                              color: alreadyLinked ? '#166534' : '#ffffff',
+                              fontSize: '0.74rem',
+                              fontWeight: 700,
+                              cursor: alreadyLinked ? 'default' : 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '4px',
+                            }}
+                          >
+                            <Link2 size={12} /> {alreadyLinked ? 'Added' : 'Add Line'}
+                          </button>
+                          {samePoLines.length > 1 && !alreadyLinked && (
+                            <button
+                              type="button"
+                              onClick={() => handleImportOpenPOLines(samePoLines)}
+                              style={{
+                                padding: '0.32rem 0.55rem',
+                                borderRadius: '7px',
+                                border: '1px solid #0f766e',
+                                backgroundColor: '#ffffff',
+                                color: '#0f766e',
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              All {samePoLines.length} Items
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* SECTION 1: INVOICE & SUPPLIER HEADER */}
           <div style={{
             backgroundColor: '#ffffff',
@@ -737,6 +1007,17 @@ export default function StoreMaterialInPage() {
                     <AlertCircle size={13} /> <span>{formErrors.supplier}</span>
                   </div>
                 )}
+                {(() => {
+                  const selSup = suppliers.find(s => String(s.id) === String(formData.supplier));
+                  if (selSup && !selSup.tally_short_code) {
+                    return (
+                      <div style={{ fontSize: '0.73rem', color: '#b45309', marginTop: '4px', fontWeight: 600 }}>
+                        Note: Tally Short Code not set for {selSup.name} yet (can be added in Tally Export &rarr; Fix).
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
               </div>
 
               {/* Destination Factory Unit */}
@@ -993,6 +1274,21 @@ export default function StoreMaterialInPage() {
                               → {inferTallyCompanyFromPO(row.tally_po_no)}
                             </div>
                           )}
+                          {row.purchase_request_item && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '3px', flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '0.67rem', fontWeight: 700, padding: '1px 6px', borderRadius: '4px', backgroundColor: '#dcfce7', color: '#166534' }}>
+                                PR #{row.purchase_request_no || 'Linked'} (Rem: {row.po_remaining_qty})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleUnlinkPORow(idx)}
+                                title="Unlink from Purchase Request"
+                                style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: '#dc2626', display: 'inline-flex', alignItems: 'center', fontSize: '0.68rem', fontWeight: 700 }}
+                              >
+                                <Unlink size={11} />
+                              </button>
+                            </div>
+                          )}
                         </td>
 
                         {/* Quantity */}
@@ -1031,9 +1327,8 @@ export default function StoreMaterialInPage() {
                             color: '#475569',
                             fontWeight: 700,
                             fontSize: '0.75rem',
-                            textTransform: 'uppercase'
                           }}>
-                            {row.unit || 'pcs'}
+                            {row.unit || 'No.'}
                           </span>
                         </td>
 

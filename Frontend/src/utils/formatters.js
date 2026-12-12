@@ -4,6 +4,35 @@
  * - Ft / Ft² / Mtr: 2 decimal places (.00) -> 9.00 ft²
  * - Kg / Kgs: 3 decimal places (.000) -> 12.500 kgs
  */
+export const STORE_UNIT_OPTIONS = [
+  { value: 'No.', label: 'No. (Numbers / Pcs)' },
+  { value: 'Mtr', label: 'Mtr (Meters)' },
+  { value: 'Kg.', label: 'Kg. (Kilograms)' },
+  { value: 'Ltr.', label: 'Ltr. (Litres)' },
+  { value: 'Pkt', label: 'Pkt (Packets)' },
+  { value: 'Box', label: 'Box (Boxes)' },
+  { value: 'Roll', label: 'Roll (Rolls)' },
+  { value: 'Set', label: 'Set (Sets)' },
+  { value: 'Pair', label: 'Pair (Pairs)' },
+  { value: 'Bundle', label: 'Bundle (Bundles)' },
+  { value: 'Nos', label: 'Nos (Numbers)' },
+];
+
+const LEGACY_STORE_UNIT_MAP = {
+  pcs: 'No.',
+  pc: 'No.',
+  piece: 'No.',
+  pieces: 'No.',
+  meter: 'Mtr',
+  meters: 'Mtr',
+};
+
+export function normalizeStoreUnit(unit) {
+  const raw = String(unit || '').trim();
+  if (!raw) return 'No.';
+  return LEGACY_STORE_UNIT_MAP[raw.toLowerCase()] || raw;
+}
+
 export const WHOLE_NUMBER_UNITS = new Set([
   'pcs', 'pc', 'piece', 'pieces',
   'nos', 'no', 'no.',
@@ -58,7 +87,7 @@ export function fmtQty(qty, unit = 'pcs') {
     return val.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
   }
 
-  if (['kg', 'kgs'].includes(u)) {
+  if (['kg', 'kgs', 'kg.', 'kgs.'].includes(u)) {
     return val.toLocaleString('en-IN', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
   }
 

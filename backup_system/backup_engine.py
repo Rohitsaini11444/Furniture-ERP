@@ -12,10 +12,10 @@ from pathlib import Path
 
 from .config import (
     PROJECT_ROOT, BACKUP_SYSTEM_DIR, LOCAL_STAGING_DIR, LOCAL_LOGS_DIR,
-    AUTHORIZED_DB, AUTHORIZED_USER, DB_HOST, DB_PORT, MEDIA_ROOT,
-    SHARE_BASE, BACKUP_SHARE_DIR, REPOSITORY_SHARE_DIR,
+    LOCAL_FALLBACK_BACKUP_DIR, AUTHORIZED_DB, AUTHORIZED_USER, DB_HOST, DB_PORT,
+    MEDIA_ROOT, SHARE_BASE, BACKUP_SHARE_DIR, REPOSITORY_SHARE_DIR,
     MANIFESTS_SHARE_DIR, LOGS_SHARE_DIR, RESTORE_REPORTS_SHARE_DIR,
-    KEEP_DAILY_SNAPSHOTS
+    KEEP_DAILY_SNAPSHOTS, SCHEDULE_TIME
 )
 from .security import init_security, get_credentials
 from .db_ops import (
@@ -30,7 +30,7 @@ from .restic_ops import (
 )
 
 def setup_logger(log_file: Path):
-    """Configure dual console and file logging."""
+    """Configure file logging and safe console logging (handles pythonw.exe where stdout is None)."""
     log_file.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("erp_backup")
     logger.setLevel(logging.INFO)
@@ -45,11 +45,61 @@ def setup_logger(log_file: Path):
     fh.setFormatter(formatter)
     logger.addHandler(fh)
 
-    ch = logging.StreamHandler(sys.stdout)
-    ch.setFormatter(formatter)
-    logger.addHandler(ch)
+    if sys.stdout is not None:
+        ch = logging.StreamHandler(sys.stdout)
+        ch.setFormatter(formatter)
+        logger.addHandler(ch)
 
     return logger
+
+
+def _wait_for_share(logger, is_scheduled: bool) -> bool:
+    """Wait briefly for network share reachability (handles post-wake Wi-Fi/SMB delay)."""
+    max_attempts = 6 if is_scheduled else 1
+    for attempt in range(1, max_attempts + 1):
+        if SHARE_BASE.exists():
+            return True
+        if attempt < max_attempts:
+            logger.warning(
+                f"Network share {SHARE_BASE} not reachable yet (attempt {attempt}/{max_attempts}). "
+                "Waiting 15s for network..."
+            )
+            time.sleep(15)
+    return False
+
+
+def _save_local_fallback_dump(logger, timestamp_str: str) -> None:
+    """When network share is offline, store an integrity-verified live DB dump locally."""
+    try:
+        creds = get_credentials()
+        if creds.get("authorized_db") != AUTHORIZED_DB or creds.get("authorized_user") != AUTHORIZED_USER:
+            raise DatabaseSecurityViolation("Vault credentials do not match live database target.")
+
+        LOCAL_FALLBACK_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        fallback_file = LOCAL_FALLBACK_BACKUP_DIR / f"{AUTHORIZED_DB}_{timestamp_str}.dump"
+        dump_res = create_postgres_dump(fallback_file, creds["db_password"])
+        logger.info(
+            f"Saved offline fallback live DB dump to {fallback_file} "
+            f"({dump_res['dump_size_pretty']}, {dump_res['toc_entry_count']} TOC items)."
+        )
+
+        # Retain newest KEEP_DAILY_SNAPSHOTS fallback dumps
+        existing = sorted(LOCAL_FALLBACK_BACKUP_DIR.glob(f"{AUTHORIZED_DB}_*.dump"), reverse=True)
+        for old_file in existing[KEEP_DAILY_SNAPSHOTS:]:
+            old_file.unlink(missing_ok=True)
+    except Exception as e:
+        logger.error(f"Offline fallback DB dump also failed: {e}")
+
+
+def _sync_log_to_share(local_log_path: Path, date_str: str, logger) -> None:
+    """Copy execution log to shared folder when reachable."""
+    if not SHARE_BASE.exists():
+        return
+    try:
+        LOGS_SHARE_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(local_log_path, LOGS_SHARE_DIR / f"backup_{date_str}.log")
+    except Exception as e:
+        logger.warning(f"Could not copy log to share: {e}")
 
 def run_backup_and_recovery(is_scheduled: bool = False) -> dict:
     """
@@ -69,13 +119,20 @@ def run_backup_and_recovery(is_scheduled: bool = False) -> dict:
     logger.info("================================================================================")
 
     # 1. Environment & Share Reachability Check
-    if not SHARE_BASE.exists():
+    if not _wait_for_share(logger, is_scheduled):
         err_msg = (
             f"PRE-FLIGHT FAILURE: Network share {SHARE_BASE} is not reachable! "
             "Ensure the network storage host (192.168.1.7) is powered on and share permissions are active. "
             "Backup cannot proceed to shared storage. Staged data (if any) will be preserved."
         )
         logger.error(err_msg)
+        _save_local_fallback_dump(logger, timestamp_str)
+        return {"status": "FAILED", "reason": err_msg}
+
+    if not MEDIA_ROOT.exists():
+        err_msg = f"PRE-FLIGHT FAILURE: Live media directory {MEDIA_ROOT} does not exist or is unreachable!"
+        logger.error(err_msg)
+        _sync_log_to_share(local_log_path, date_str, logger)
         return {"status": "FAILED", "reason": err_msg}
 
     # Ensure required directories on share exist
@@ -97,6 +154,15 @@ def run_backup_and_recovery(is_scheduled: bool = False) -> dict:
         restic_key = creds["restic_key"]
         db_password = creds["db_password"]
 
+    if creds.get("authorized_db") != AUTHORIZED_DB or creds.get("authorized_user") != AUTHORIZED_USER:
+        err_msg = (
+            f"SECURITY ABORT: Credential vault target ({creds.get('authorized_db')}, {creds.get('authorized_user')}) "
+            f"does not match authorized live database ({AUTHORIZED_DB}, {AUTHORIZED_USER})."
+        )
+        logger.error(err_msg)
+        _sync_log_to_share(local_log_path, date_str, logger)
+        return {"status": "FAILED", "reason": err_msg}
+
     logger.info("Security credentials successfully unlocked via Windows DPAPI.")
 
     # 3. Database Pre-flight & Identity Verification
@@ -110,6 +176,7 @@ def run_backup_and_recovery(is_scheduled: bool = False) -> dict:
         )
     except Exception as e:
         logger.error(f"Database pre-flight check failed: {e}")
+        _sync_log_to_share(local_log_path, date_str, logger)
         return {"status": "FAILED", "reason": f"Database pre-flight failed: {e}"}
 
     # 4. PostgreSQL Dump Execution & Integrity Check
@@ -126,6 +193,7 @@ def run_backup_and_recovery(is_scheduled: bool = False) -> dict:
         )
     except Exception as e:
         logger.error(f"PostgreSQL dump failed: {e}")
+        _sync_log_to_share(local_log_path, date_str, logger)
         return {"status": "FAILED", "reason": f"pg_dump failed: {e}"}
 
     # 5. Media Inventory Collection
@@ -198,6 +266,7 @@ def run_backup_and_recovery(is_scheduled: bool = False) -> dict:
         logger.info(f"Temporary database {db_restore_res['disposable_database']} dropped cleanly.")
     except Exception as e:
         logger.error(f"DATABASE RESTORATION TEST FAILED: {e}")
+        _sync_log_to_share(local_log_path, date_str, logger)
         return {"status": "FAILED", "reason": f"Database restoration test failed: {e}"}
 
     # 9. Genuine Media Restoration Test
@@ -255,17 +324,13 @@ def run_backup_and_recovery(is_scheduled: bool = False) -> dict:
         "restore_test_status": "PASSED",
         "latest_restore_report": str(share_restore_report_path),
         "latest_manifest": str(share_manifest_path),
-        "next_scheduled_run": "Every day at 20:00 (Asia/Kolkata)"
+        "next_scheduled_run": f"Every day at {SCHEDULE_TIME[:5]} (Asia/Kolkata)"
     }
     with open(BACKUP_SHARE_DIR / "status_summary.json", "w", encoding="utf-8") as sf:
         json.dump(summary_data, sf, indent=2)
 
     # Copy log to shared folder
-    share_log_path = LOGS_SHARE_DIR / f"backup_{date_str}.log"
-    try:
-        shutil.copy2(local_log_path, share_log_path)
-    except Exception as e:
-        logger.warning(f"Could not copy log to share: {e}")
+    _sync_log_to_share(local_log_path, date_str, logger)
 
     # Clean local staging directory for this run
     try:

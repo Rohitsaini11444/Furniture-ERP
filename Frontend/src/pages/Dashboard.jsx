@@ -20,6 +20,8 @@ const ALL_TILES = [
   { name: 'PO & Gate Entry',         icon: <ClipboardCheck size={28} />, color: '#14b8a6', link: '/pos',               roles: ['admin', 'supervisor'] },
   { name: 'Production Pipeline',     icon: <Boxes size={28} />,         color: '#3b82f6', link: '/production-pipeline', roles: ['admin', 'supervisor', 'contractor'] },
   { name: 'Store Management',       icon: <Warehouse size={28} />,     color: '#ea580c', link: '/store-management',  roles: ['admin', 'store_manager'] },
+  { name: 'Tally Operator Portal',  icon: <ClipboardCheck size={28} />, color: '#0f766e', link: '/tally-portal',      roles: ['admin', 'tally_operator'] },
+  { name: 'Suppliers Master',       icon: <Truck size={28} />,         color: '#0284c7', link: '/suppliers',         roles: ['admin', 'supervisor', 'store_manager', 'tally_operator'] },
   { name: 'Audit Trail Logs',       icon: <ShieldCheck size={28} />,   color: '#dc2626', link: '/audit-trail',       roles: ['admin'] },
   { name: 'Presentation & Tools',    icon: <Sparkles size={28} />,      color: '#8b5cf6', link: '/tools',             roles: ['admin'] },
 ];
@@ -690,6 +692,7 @@ function Dashboard() {
   });
 
   const [storeStats, setStoreStats] = useState(null);
+  const [tallyStats, setTallyStats] = useState(null);
 
   useEffect(() => {
     setLoading(true);
@@ -697,6 +700,21 @@ function Dashboard() {
       api.get('/store/stock-summary/')
         .then(res => setStoreStats(res.data))
         .catch(err => console.error('Failed to load store summary for dashboard:', err));
+    }
+    if (user?.role === 'tally_operator') {
+      Promise.all([
+        api.get('/store/purchase-requests/summary/'),
+        api.get('/store/tally/bills-preview/', { params: { company: 'all', status: 'pending' } }),
+        api.get('/store/tally/mapping-status/'),
+      ])
+        .then(([sumRes, billsRes, mapRes]) => {
+          setTallyStats({
+            summary: sumRes.data || {},
+            pendingBills: billsRes.data?.summary?.pending_count || 0,
+            mapping: mapRes.data || {},
+          });
+        })
+        .catch(err => console.error('Failed to load tally dashboard stats:', err));
     }
     api.get('/dashboard/stats/')
       .then((res) => {
@@ -737,6 +755,7 @@ function Dashboard() {
   const getRoleWelcome = () => {
     if (isAdmin) return 'Executive ERP Control Center — Complete Operations & Analytics';
     if (user?.role === 'store_manager') return 'Store Manager Portal — Inventory, Stock & Material Operations';
+    if (user?.role === 'tally_operator') return 'Tally Operator Portal — Purchase Requests, PO Entry & XML Export';
     if (isSandingSupervisor) return 'Sanding Supervisor — Workstation & Batch Control';
     if (isSupervisor) return `${user.batch_category?.charAt(0).toUpperCase() + user.batch_category?.slice(1)} Supervisor Portal`;
     if (isContractor) return 'Contractor Portal — Batch Assignments & Status';
@@ -765,7 +784,11 @@ function Dashboard() {
         </div>
         <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
           <span className={`login-role-badge ${user?.role}-badge`} style={{ fontSize: '0.9rem', padding: '0.45rem 1.1rem' }}>
-            {user?.role?.charAt(0).toUpperCase() + user?.role?.slice(1)}
+            {String(user?.role || '')
+              .split('_')
+              .filter(Boolean)
+              .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+              .join(' ')}
           </span>
         </div>
       </div>
@@ -776,7 +799,22 @@ function Dashboard() {
           Quick Action Shortcuts
         </h4>
         <div className="admin-quick-actions">
-          {user?.role === 'store_manager' ? (
+          {user?.role === 'tally_operator' ? (
+            <>
+              <Link to="/tally-portal?tab=requests" className="quick-action-btn">
+                <ClipboardCheck size={16} color="#0f766e" /> Pending Purchase Requests
+              </Link>
+              <Link to="/tally-portal?tab=export" className="quick-action-btn">
+                <ClipboardList size={16} color="#0284c7" /> Material In XML Export
+              </Link>
+              <Link to="/tally-portal?tab=masters" className="quick-action-btn">
+                <Boxes size={16} color="#8b5cf6" /> Tally Master Mapping
+              </Link>
+              <Link to="/suppliers" className="quick-action-btn">
+                <Truck size={16} color="#ea580c" /> Suppliers &amp; Short Codes
+              </Link>
+            </>
+          ) : user?.role === 'store_manager' ? (
             <>
               <Link to="/store-management/material-in" className="quick-action-btn">
                 <Plus size={16} color="#22c55e" /> Material Inward Entry
@@ -841,7 +879,71 @@ function Dashboard() {
 
       {/* KPI Cards Grid */}
       <div className="admin-kpi-grid">
-        {user?.role === 'store_manager' ? (
+        {user?.role === 'tally_operator' ? (
+          <>
+            <div className="admin-kpi-card stat-card-animated" style={{ '--kpi-color': '#ea580c', animationDelay: '100ms' }}>
+              <div className="kpi-header">
+                <div className="kpi-icon-wrap" style={{ background: '#fff7ed', color: '#ea580c' }}>
+                  <ClipboardList size={22} />
+                </div>
+                <span className="kpi-trend-badge" style={{ backgroundColor: '#fff7ed', color: '#c2410c' }}>
+                  Action Needed
+                </span>
+              </div>
+              <div>
+                <div className="kpi-value">{tallyStats?.summary?.pending_tally || 0}</div>
+                <p className="kpi-title">Pending Store Purchase Requests</p>
+              </div>
+            </div>
+
+            <div className="admin-kpi-card stat-card-animated" style={{ '--kpi-color': '#0f766e', animationDelay: '150ms' }}>
+              <div className="kpi-header">
+                <div className="kpi-icon-wrap" style={{ background: '#f0fdfa', color: '#0f766e' }}>
+                  <ClipboardCheck size={22} />
+                </div>
+                <span className="kpi-trend-badge" style={{ backgroundColor: '#f0fdfa', color: '#0f766e' }}>
+                  Method A Open
+                </span>
+              </div>
+              <div>
+                <div className="kpi-value">{tallyStats?.summary?.open_po_lines || 0}</div>
+                <p className="kpi-title">Active Open PO Item Lines</p>
+              </div>
+            </div>
+
+            <div className="admin-kpi-card stat-card-animated" style={{ '--kpi-color': '#0284c7', animationDelay: '200ms' }}>
+              <div className="kpi-header">
+                <div className="kpi-icon-wrap" style={{ background: '#e0f2fe', color: '#0284c7' }}>
+                  <ArrowDownRight size={22} />
+                </div>
+                <span className="kpi-trend-badge" style={{ backgroundColor: '#e0f2fe', color: '#0284c7' }}>
+                  Ready to Export
+                </span>
+              </div>
+              <div>
+                <div className="kpi-value">{tallyStats?.pendingBills || 0}</div>
+                <p className="kpi-title">Material In Bills Pending Tally XML</p>
+              </div>
+            </div>
+
+            <div className="admin-kpi-card stat-card-animated" style={{ '--kpi-color': '#16a34a', animationDelay: '250ms' }}>
+              <div className="kpi-header">
+                <div className="kpi-icon-wrap" style={{ background: '#dcfce7', color: '#16a34a' }}>
+                  <Truck size={22} />
+                </div>
+                <span className="kpi-trend-badge" style={{ backgroundColor: '#dcfce7', color: '#16a34a' }}>
+                  Tally Sync
+                </span>
+              </div>
+              <div>
+                <div className="kpi-value">
+                  {tallyStats?.mapping?.suppliers?.mapped ?? 0} / {tallyStats?.mapping?.suppliers?.total ?? 0}
+                </div>
+                <p className="kpi-title">Suppliers Mapped (Ledger + Short Code)</p>
+              </div>
+            </div>
+          </>
+        ) : user?.role === 'store_manager' ? (
           <>
             {/* KPI 1: Inward Received Stock */}
             <div className="admin-kpi-card stat-card-animated" style={{ '--kpi-color': '#0284c7', animationDelay: '100ms' }}>
@@ -978,7 +1080,96 @@ function Dashboard() {
 
       {/* Analytics Charts Grid */}
       <div className="admin-charts-grid" ref={chartsGridRef}>
-        {user?.role === 'store_manager' ? (
+        {user?.role === 'tally_operator' ? (
+          <>
+            <div className="admin-chart-card">
+              <div className="admin-chart-header">
+                <h3 className="admin-chart-title">
+                  <ClipboardCheck size={20} color="#0f766e" /> Purchase Request → PO Pipeline
+                </h3>
+                <Link to="/tally-portal?tab=requests" style={{ fontSize: '0.8rem', color: '#0f766e', fontWeight: 700, textDecoration: 'none' }}>
+                  Open Queue →
+                </Link>
+              </div>
+              <div className="pipeline-progress-list" style={{ marginTop: '0.5rem' }}>
+                {[
+                  { label: 'Pending Tally PO', count: tallyStats?.summary?.pending_tally || 0, color: '#ea580c' },
+                  { label: 'PO Issued (Open)', count: tallyStats?.summary?.po_issued || 0, color: '#2563eb' },
+                  { label: 'Partially Received', count: tallyStats?.summary?.partial_received || 0, color: '#d97706' },
+                  { label: 'Fully Received', count: tallyStats?.summary?.received || 0, color: '#16a34a' },
+                ].map((stage, idx) => {
+                  const totalPR = Math.max(
+                    1,
+                    (tallyStats?.summary?.pending_tally || 0) +
+                      (tallyStats?.summary?.po_issued || 0) +
+                      (tallyStats?.summary?.partial_received || 0) +
+                      (tallyStats?.summary?.received || 0)
+                  );
+                  const pct = Math.round((stage.count / totalPR) * 100);
+                  return (
+                    <div key={idx} className="pipeline-item">
+                      <div className="pipeline-item-label">
+                        <span style={{ fontWeight: 700, color: '#334155' }}>{stage.label}</span>
+                        <span style={{ fontWeight: 700, color: stage.color }}>{stage.count} Requests ({pct}%)</span>
+                      </div>
+                      <div className="pipeline-bar-track">
+                        <div className="pipeline-bar-fill" style={{ width: `${pct}%`, background: stage.color, transition: 'width 1s ease' }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="admin-chart-card">
+              <div className="admin-chart-header">
+                <h3 className="admin-chart-title">
+                  <Activity size={20} color="#0284c7" /> TallyPrime 7.2 Master Mapping Readiness
+                </h3>
+                <Link to="/tally-portal?tab=masters" style={{ fontSize: '0.8rem', color: '#0284c7', fontWeight: 700, textDecoration: 'none' }}>
+                  Manage Masters →
+                </Link>
+              </div>
+              <div className="pipeline-progress-list" style={{ marginTop: '0.5rem' }}>
+                {[
+                  {
+                    label: 'Suppliers (Ledger + Short Code)',
+                    mapped: tallyStats?.mapping?.suppliers?.mapped ?? 0,
+                    total: tallyStats?.mapping?.suppliers?.total ?? 0,
+                    color: '#0f766e',
+                  },
+                  {
+                    label: 'Store Items (Tally Name + Unit)',
+                    mapped: tallyStats?.mapping?.items?.mapped ?? 0,
+                    total: tallyStats?.mapping?.items?.total ?? 0,
+                    color: '#2563eb',
+                  },
+                  {
+                    label: 'Factory Units / Godowns',
+                    mapped: tallyStats?.mapping?.units?.mapped ?? 0,
+                    total: tallyStats?.mapping?.units?.total ?? 0,
+                    color: '#16a34a',
+                  },
+                ].map((m, idx) => {
+                  const pct = m.total > 0 ? Math.round((m.mapped / m.total) * 100) : 0;
+                  return (
+                    <div key={idx} className="pipeline-item">
+                      <div className="pipeline-item-label">
+                        <span style={{ fontWeight: 700, color: '#334155' }}>{m.label}</span>
+                        <span style={{ fontWeight: 700, color: pct === 100 ? '#16a34a' : m.color }}>
+                          {m.mapped} / {m.total} Mapped ({pct}%)
+                        </span>
+                      </div>
+                      <div className="pipeline-bar-track">
+                        <div className="pipeline-bar-fill" style={{ width: `${pct}%`, background: m.color, transition: 'width 1s ease' }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        ) : user?.role === 'store_manager' ? (
           <>
             {/* Chart 1: Store Material In vs Daily Issue Analytics */}
             <div className="admin-chart-card">

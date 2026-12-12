@@ -32,18 +32,27 @@ import StoreManagement from './pages/StoreManagement';
 import StoreItemMasterPage from './pages/StoreItemMasterPage';
 import StoreMaterialInPage from './pages/StoreMaterialInPage';
 import StoreDailyIssuePage from './pages/StoreDailyIssuePage';
+import TallyPortal from './pages/TallyPortal';
 import AuditTrailPage from './pages/AuditTrailPage';
 import Breadcrumbs from './components/Breadcrumbs';
 
 import pinkcityLogo from "./assets/pinkcity_logo.png";
 
 const ROLE_COLORS = {
-  admin:         '#8b5a2b',
-  supervisor:    '#a855f7',
-  contractor:    '#22c55e',
-  store_manager: '#ea580c',
-  merchant:      '#ec4899',
+  admin:          '#8b5a2b',
+  supervisor:     '#a855f7',
+  contractor:     '#22c55e',
+  store_manager:  '#ea580c',
+  tally_operator: '#0f766e',
+  merchant:       '#ec4899',
 };
+
+const formatRoleLabel = (role) =>
+  String(role || '')
+    .split('_')
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
 
 function Navbar() {
   const { user, setUser, logout, isAdmin, isSandingSupervisor, isContractor } = useAuth();
@@ -1127,9 +1136,9 @@ function Navbar() {
                 {/* Role badge */}
                 <span
                   className="navbar-role-badge"
-                  style={{ backgroundColor: ROLE_COLORS[user.role] + '20', color: ROLE_COLORS[user.role] }}
+                  style={{ backgroundColor: (ROLE_COLORS[user.role] || '#64748b') + '20', color: ROLE_COLORS[user.role] || '#475569' }}
                 >
-                  {isSandingSupervisor ? 'Sanding Supervisor' : user.role.charAt(0).toUpperCase() + user.role.slice(1)}
+                  {isSandingSupervisor ? 'Sanding Supervisor' : formatRoleLabel(user.role)}
                 </span>
 
                 {/* User info */}
@@ -1216,15 +1225,15 @@ function Navbar() {
                 <span 
                   className="navbar-role-badge"
                   style={{ 
-                    backgroundColor: ROLE_COLORS[user.role] + '20', 
-                    color: ROLE_COLORS[user.role], 
+                    backgroundColor: (ROLE_COLORS[user.role] || '#64748b') + '20', 
+                    color: ROLE_COLORS[user.role] || '#475569', 
                     display: 'inline-block', 
                     marginTop: '0.35rem',
                     fontSize: '0.75rem',
                     padding: '0.15rem 0.5rem'
                   }}
                 >
-                  {isSandingSupervisor ? 'Sanding Supervisor' : user.role.charAt(0).toUpperCase() + user.role.slice(1)}
+                  {isSandingSupervisor ? 'Sanding Supervisor' : formatRoleLabel(user.role)}
                 </span>
               </div>
 
@@ -1635,7 +1644,8 @@ function AppLayout() {
             <Route path="/vendor-management" element={<ProtectedRoute allowedRoles={['admin', 'supervisor']}><VendorManagement /></ProtectedRoute>} />
             <Route path="/vendor-management/:id" element={<ProtectedRoute allowedRoles={['admin', 'supervisor']}><VendorManagement /></ProtectedRoute>} />
             <Route path="/record-tax-invoice" element={<ProtectedRoute allowedRoles={['admin', 'supervisor']}><RecordTaxInvoice /></ProtectedRoute>} />
-            <Route path="/suppliers" element={<ProtectedRoute allowedRoles={['admin', 'supervisor', 'store_manager']}><SupplierManagement /></ProtectedRoute>} />
+            <Route path="/suppliers" element={<ProtectedRoute allowedRoles={['admin', 'supervisor', 'store_manager', 'tally_operator']}><SupplierManagement /></ProtectedRoute>} />
+            <Route path="/tally-portal" element={<ProtectedRoute allowedRoles={['admin', 'tally_operator']}><TallyPortal /></ProtectedRoute>} />
             
             {/* Gate Entry, Store & Stock */}
             <Route path="/store-management" element={<ProtectedRoute allowedRoles={['admin', 'store_manager']}><StoreManagement /></ProtectedRoute>} />

@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
-  Warehouse, ArrowDownRight, ArrowUpRight, Plus, Search, Filter, RefreshCw,
+  Warehouse, ArrowDownRight, ArrowUpRight, Plus, Search, RefreshCw,
   TrendingUp, TrendingDown, Users, FileText, Printer, CheckCircle, AlertTriangle,
   IndianRupee, Download, Eye, Layers, Shield, Tag, History, Edit, Trash2, ChevronRight, Package, Undo2,
-  ShieldAlert, Check, XCircle, RotateCcw, Sparkles, ClipboardCheck, BarChart3, X, FileEdit,
-  Factory, MapPin, Gauge, LayoutGrid, List, Building2, ArrowRightLeft, Hammer, Briefcase, FileCode
+  ShieldAlert, Check, XCircle, RotateCcw, Sparkles, ClipboardCheck, X, FileEdit,
+  Factory, MapPin, Gauge, LayoutGrid, List, Building2, ArrowRightLeft, Hammer, Briefcase, FileCode, ShoppingCart
 } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
@@ -23,7 +23,6 @@ import StoreRequisitionModal from '../components/StoreRequisitionModal';
 import StoreStockAdjustmentModal from '../components/StoreStockAdjustmentModal';
 import StoreReorderIndentModal from '../components/StoreReorderIndentModal';
 import StorePhysicalAuditModal from '../components/StorePhysicalAuditModal';
-import StoreAnalyticsSection from '../components/StoreAnalyticsSection';
 import StoreContractorBillingTab from '../components/StoreContractorBillingTab';
 import StoreExcelImportModal from '../components/StoreExcelImportModal';
 import StoreFactoryUnitModal from '../components/StoreFactoryUnitModal';
@@ -31,6 +30,8 @@ import SupplierManagerModal from '../components/SupplierManagerModal';
 import StorePersonnelModal from '../components/StorePersonnelModal';
 import ContractorManagerModal from '../components/ContractorManagerModal';
 import StoreTallyExportModal from '../components/StoreTallyExportModal';
+import StorePurchaseRequestModal from '../components/StorePurchaseRequestModal';
+import StoreMaterialInFilterBar, { MaterialInSummaryBadges } from '../components/StoreMaterialInFilterBar';
 
 const getStoreImageUrl = (img) => {
   if (!img) return null;
@@ -97,6 +98,7 @@ export default function StoreManagement() {
   const [pageDailyIssue, setPageDailyIssue] = useState(1);
   const [pageContractors, setPageContractors] = useState(1);
   const [pageRequisitions, setPageRequisitions] = useState(1);
+  const [pagePurchaseRequests, setPagePurchaseRequests] = useState(1);
   const [pageAdjustments, setPageAdjustments] = useState(1);
   const [pageUnits, setPageUnits] = useState(1);
   const [showMobileFabMenu, setShowMobileFabMenu] = useState(false);
@@ -148,6 +150,7 @@ export default function StoreManagement() {
   const [materialInList, setMaterialInList] = useState([]);
   const [dailyIssuesList, setDailyIssuesList] = useState([]);
   const [requisitionsList, setRequisitionsList] = useState([]);
+  const [purchaseRequestsList, setPurchaseRequestsList] = useState([]);
   const [stockAdjustmentsList, setStockAdjustmentsList] = useState([]);
 
   // Search & Filter states
@@ -156,6 +159,10 @@ export default function StoreManagement() {
   const [selectedStatus, setSelectedStatus] = useState('');
   const [selectedContractorFilter, setSelectedContractorFilter] = useState('');
   const [selectedSupplierFilter, setSelectedSupplierFilter] = useState('');
+  const [materialInMonthFilter, setMaterialInMonthFilter] = useState('all');
+  const [selectedMaterialInItemFilter, setSelectedMaterialInItemFilter] = useState('');
+  const [materialInSummaryData, setMaterialInSummaryData] = useState(null);
+  const [loadingMaterialInSummary, setLoadingMaterialInSummary] = useState(false);
   const [monthFilter, setMonthFilter] = useState('all');
   const [selectedUnitForBill, setSelectedUnitForBill] = useState(null);
 
@@ -163,7 +170,7 @@ export default function StoreManagement() {
 
   // Ordering states for tabs
   const [orderItemMaster, setOrderItemMaster] = useState('item_code');
-  const [orderMaterialIn, setOrderMaterialIn] = useState('-inward_date');
+  const [orderMaterialIn, setOrderMaterialIn] = useState('-inward_date,-created_at');
   const [orderDailyIssue, setOrderDailyIssue] = useState('-id');
 
   // Total count states for Server-Side Pagination
@@ -171,6 +178,8 @@ export default function StoreManagement() {
   const [materialInTotalCount, setMaterialInTotalCount] = useState(0);
   const [dailyIssuesTotalCount, setDailyIssuesTotalCount] = useState(0);
   const [requisitionsTotalCount, setRequisitionsTotalCount] = useState(0);
+  const [purchaseRequestsTotalCount, setPurchaseRequestsTotalCount] = useState(0);
+  const [prStatusFilter, setPrStatusFilter] = useState('all');
   const [stockAdjustmentsTotalCount, setStockAdjustmentsTotalCount] = useState(0);
   const [contractorsTotalCount, setContractorsTotalCount] = useState(0);
 
@@ -198,6 +207,7 @@ export default function StoreManagement() {
   const [isMaterialInModalOpen, setIsMaterialInModalOpen] = useState(false);
   const [isDailyIssueModalOpen, setIsDailyIssueModalOpen] = useState(false);
   const [isRequisitionModalOpen, setIsRequisitionModalOpen] = useState(false);
+  const [isPurchaseRequestModalOpen, setIsPurchaseRequestModalOpen] = useState(false);
   const [isAdjustmentModalOpen, setIsAdjustmentModalOpen] = useState(false);
 
   const [isBillingModalOpen, setIsBillingModalOpen] = useState(false);
@@ -206,7 +216,6 @@ export default function StoreManagement() {
   const [isReorderIndentModalOpen, setIsReorderIndentModalOpen] = useState(false);
   const [isPhysicalAuditModalOpen, setIsPhysicalAuditModalOpen] = useState(false);
   const [isExcelImportModalOpen, setIsExcelImportModalOpen] = useState(false);
-  const [showAnalytics, setShowAnalytics] = useState(false);
 
   // Supplier & Personnel Modals State
   const [isSupplierModalOpen, setIsSupplierModalOpen] = useState(false);
@@ -330,14 +339,39 @@ export default function StoreManagement() {
     units: false,
   });
 
+  const fetchMaterialInSummary = useCallback(async (targetSearch, targetSupplier, targetMonth, targetItem) => {
+    const searchVal = targetSearch !== undefined ? targetSearch : searchQuery;
+    const supVal = targetSupplier !== undefined ? targetSupplier : selectedSupplierFilter;
+    const monthVal = targetMonth !== undefined ? targetMonth : materialInMonthFilter;
+    const itemVal = targetItem !== undefined ? targetItem : selectedMaterialInItemFilter;
+    setLoadingMaterialInSummary(true);
+    try {
+      const res = await api.get('/store/material-in/summary/', {
+        params: {
+          search: searchVal || undefined,
+          supplier: supVal || undefined,
+          month: monthVal && monthVal !== 'all' ? monthVal : undefined,
+          item: itemVal || undefined,
+        }
+      });
+      setMaterialInSummaryData(res.data);
+    } catch (err) {
+      console.error('Failed to load material inward summary', err);
+    } finally {
+      setLoadingMaterialInSummary(false);
+    }
+  }, [searchQuery, selectedSupplierFilter, materialInMonthFilter, selectedMaterialInItemFilter]);
+
   // Lazy-load data for a specific active tab on-demand with Server-Side Pagination
-  const fetchTabData = useCallback(async (tabKey, force = false, targetPage, targetSearch, targetCategory, targetStatus, targetContractor, targetSupplier) => {
+  const fetchTabData = useCallback(async (tabKey, force = false, targetPage, targetSearch, targetCategory, targetStatus, targetContractor, targetSupplier, targetMonth, targetItem) => {
     setLoading(true);
     const searchVal = targetSearch !== undefined ? targetSearch : searchQuery;
     const catVal = targetCategory !== undefined ? targetCategory : selectedCategory;
     const statusVal = targetStatus !== undefined ? targetStatus : selectedStatus;
     const contVal = targetContractor !== undefined ? targetContractor : selectedContractorFilter;
     const supVal = targetSupplier !== undefined ? targetSupplier : selectedSupplierFilter;
+    const monthVal = targetMonth !== undefined ? targetMonth : materialInMonthFilter;
+    const itemVal = targetItem !== undefined ? targetItem : selectedMaterialInItemFilter;
 
     try {
       if (tabKey === 'item-master') {
@@ -355,14 +389,21 @@ export default function StoreManagement() {
         setItemMasterTotalCount(res.data.count ?? (res.data.results || res.data || []).length);
       } else if (tabKey === 'material-in') {
         const p = targetPage !== undefined ? targetPage : pageMaterialIn;
-        const res = await api.get('/store/material-in/', {
-          params: {
-            page: p,
-            page_size: ITEMS_PER_PAGE,
-            search: searchVal || undefined,
-            supplier: supVal || undefined,
-          }
-        });
+        const ordVal = orderMaterialIn !== 'draft' ? orderMaterialIn : undefined;
+        const [res] = await Promise.all([
+          api.get('/store/material-in/', {
+            params: {
+              page: p,
+              page_size: ITEMS_PER_PAGE,
+              search: searchVal || undefined,
+              supplier: supVal || undefined,
+              month: monthVal && monthVal !== 'all' ? monthVal : undefined,
+              item: itemVal || undefined,
+              ordering: ordVal || undefined,
+            }
+          }),
+          fetchMaterialInSummary(searchVal, supVal, monthVal, itemVal),
+        ]);
         setMaterialInList(res.data.results || res.data || []);
         setMaterialInTotalCount(res.data.count ?? (res.data.results || res.data || []).length);
       } else if (tabKey === 'daily-issue') {
@@ -390,6 +431,18 @@ export default function StoreManagement() {
         });
         setRequisitionsList(res.data.results || res.data || []);
         setRequisitionsTotalCount(res.data.count ?? (res.data.results || res.data || []).length);
+      } else if (tabKey === 'purchase-requests') {
+        const p = targetPage !== undefined ? targetPage : pagePurchaseRequests;
+        const res = await api.get('/store/purchase-requests/', {
+          params: {
+            page: p,
+            page_size: ITEMS_PER_PAGE,
+            search: searchVal || undefined,
+            status: prStatusFilter !== 'all' ? prStatusFilter : (statusVal || undefined),
+          }
+        });
+        setPurchaseRequestsList(res.data.results || res.data || []);
+        setPurchaseRequestsTotalCount(res.data.count ?? (res.data.results || res.data || []).length);
       } else if (tabKey === 'adjustments') {
         const p = targetPage !== undefined ? targetPage : pageAdjustments;
         const res = await api.get('/store/stock-adjustments/', {
@@ -425,7 +478,7 @@ export default function StoreManagement() {
     } finally {
       setLoading(false);
     }
-  }, [searchQuery, selectedCategory, selectedStatus, selectedContractorFilter, selectedSupplierFilter, personnelRoleFilter, pageItemMaster, pageMaterialIn, pageDailyIssue, pageRequisitions, pageAdjustments, pageContractors]);
+  }, [searchQuery, selectedCategory, selectedStatus, selectedContractorFilter, selectedSupplierFilter, materialInMonthFilter, selectedMaterialInItemFilter, orderMaterialIn, fetchMaterialInSummary, personnelRoleFilter, pageItemMaster, pageMaterialIn, pageDailyIssue, pageRequisitions, pagePurchaseRequests, prStatusFilter, pageAdjustments, pageContractors]);
 
   // Fetch categories once on mount
   const fetchCategories = useCallback(async () => {
@@ -678,9 +731,12 @@ export default function StoreManagement() {
     if (activeTab !== 'stock-summary') {
       if (
         (activeTab === 'item-master' && orderItemMaster === 'draft') ||
-        (activeTab === 'material-in' && orderMaterialIn === 'draft') ||
         (activeTab === 'daily-issue' && orderDailyIssue === 'draft')
       ) {
+        return;
+      }
+      if (activeTab === 'material-in' && orderMaterialIn === 'draft') {
+        fetchMaterialInSummary();
         return;
       }
       const timer = setTimeout(() => {
@@ -689,6 +745,7 @@ export default function StoreManagement() {
         else if (activeTab === 'material-in') currentPage = pageMaterialIn;
         else if (activeTab === 'daily-issue') currentPage = pageDailyIssue;
         else if (activeTab === 'requisitions') currentPage = pageRequisitions;
+        else if (activeTab === 'purchase-requests') currentPage = pagePurchaseRequests;
         else if (activeTab === 'adjustments') currentPage = pageAdjustments;
         else if (activeTab === 'contractors') currentPage = pageContractors;
         else if (activeTab === 'billing') return;
@@ -704,16 +761,21 @@ export default function StoreManagement() {
   }, [
     activeTab,
     fetchTabData,
+    fetchMaterialInSummary,
     fetchProductionUnits,
     searchQuery,
     selectedCategory,
     selectedStatus,
     selectedContractorFilter,
     selectedSupplierFilter,
+    materialInMonthFilter,
+    selectedMaterialInItemFilter,
     pageItemMaster,
     pageMaterialIn,
     pageDailyIssue,
     pageRequisitions,
+    pagePurchaseRequests,
+    prStatusFilter,
     pageAdjustments,
     pageContractors,
     personnelRoleFilter,
@@ -744,10 +806,43 @@ export default function StoreManagement() {
     setPageMaterialIn(1);
     setPageDailyIssue(1);
     setPageRequisitions(1);
+    setPagePurchaseRequests(1);
     setPageAdjustments(1);
     setPageContractors(1);
     setPageUnits(1);
-  }, [searchQuery, selectedCategory, selectedStatus, selectedContractorFilter, selectedSupplierFilter]);
+  }, [
+    searchQuery,
+    selectedCategory,
+    selectedStatus,
+    selectedContractorFilter,
+    selectedSupplierFilter,
+    materialInMonthFilter,
+    selectedMaterialInItemFilter,
+    orderMaterialIn,
+  ]);
+
+  const handleMaterialInMonthChange = (val) => {
+    setMaterialInMonthFilter(val || 'all');
+    setPageMaterialIn(1);
+  };
+
+  const handleMaterialInSupplierChange = (val) => {
+    setSelectedSupplierFilter(val || '');
+    setPageMaterialIn(1);
+  };
+
+  const handleMaterialInItemChange = (val) => {
+    setSelectedMaterialInItemFilter(val || '');
+    setPageMaterialIn(1);
+  };
+
+  const handleResetMaterialInFilters = () => {
+    setMaterialInMonthFilter('all');
+    setSelectedSupplierFilter('');
+    setSelectedMaterialInItemFilter('');
+    setSearchQuery('');
+    setPageMaterialIn(1);
+  };
 
   // Drafts per module
   const itemMasterDrafts = React.useMemo(() => drafts.filter(d => d.formType === 'store_item'), [drafts]);
@@ -764,9 +859,9 @@ export default function StoreManagement() {
   ];
 
   const materialInOrderOptions = [
-    { value: '-inward_date', label: 'Newest Date' },
-    { value: 'inward_date', label: 'Oldest Date' },
-    { value: '-id', label: 'Recently Created' },
+    { value: '-inward_date,-created_at', label: 'Newest Date' },
+    { value: 'inward_date,created_at', label: 'Oldest Date' },
+    { value: '-created_at', label: 'Recently Created' },
     { value: 'draft', label: 'Drafts', badge: materialInDrafts.length, icon: FileEdit, isDividerBefore: true },
   ];
 
@@ -858,8 +953,31 @@ export default function StoreManagement() {
   const displayMaterialIn = React.useMemo(() => {
     if (orderMaterialIn === 'draft') {
       const q = searchQuery.toLowerCase().trim();
+      const monthMeta = (materialInSummaryData?.available_months || []).find(
+        (m) => m.value === materialInMonthFilter
+      );
       return materialInDrafts
         .filter(d => {
+          if (selectedSupplierFilter) {
+            const supId = typeof d.data?.supplier === 'object' ? d.data?.supplier?.id : d.data?.supplier;
+            if (String(supId || '') !== String(selectedSupplierFilter)) return false;
+          }
+          if (selectedMaterialInItemFilter) {
+            if (Array.isArray(d.data?.items) && d.data.items.length > 0) {
+              const hasItem = d.data.items.some((it) => String(it?.item?.id || it?.item || '') === String(selectedMaterialInItemFilter));
+              if (!hasItem) return false;
+            } else {
+              const itemId = typeof d.data?.item === 'object' ? d.data?.item?.id : d.data?.item;
+              if (String(itemId || '') !== String(selectedMaterialInItemFilter)) return false;
+            }
+          }
+          if (materialInMonthFilter && materialInMonthFilter !== 'all') {
+            const dDate = String(d.data?.inward_date || '');
+            const dMonth = String(d.data?.month_year || '').trim().toLowerCase();
+            const matchesDate = dDate.startsWith(materialInMonthFilter);
+            const matchesLegacy = monthMeta?.legacy && dMonth === String(monthMeta.legacy).toLowerCase();
+            if (!matchesDate && !matchesLegacy) return false;
+          }
           if (!q) return true;
           const bill = String(d.data?.bill_no || d.data?.voucher_no || '').toLowerCase();
           return bill.includes(q);
@@ -908,7 +1026,7 @@ export default function StoreManagement() {
         });
     }
     return paginatedMaterialIn;
-  }, [orderMaterialIn, materialInDrafts, searchQuery, itemsList, suppliers, paginatedMaterialIn]);
+  }, [orderMaterialIn, materialInDrafts, searchQuery, itemsList, suppliers, paginatedMaterialIn, selectedSupplierFilter, selectedMaterialInItemFilter, materialInMonthFilter, materialInSummaryData]);
 
   const displayDailyIssues = React.useMemo(() => {
     if (orderDailyIssue === 'draft') {
@@ -1022,6 +1140,9 @@ export default function StoreManagement() {
         .store-tab-content-wrapper > div > div:first-child {
           padding: 0.5rem 0.85rem !important;
         }
+        .store-tab-content-wrapper > div.material-in-tab-card > div:first-child {
+          padding: 0.65rem 1rem !important;
+        }
         .store-tab-content-wrapper h3 {
           font-size: 0.95rem !important;
         }
@@ -1111,6 +1232,7 @@ export default function StoreManagement() {
             { id: 'material-in', label: 'Material In', icon: ArrowDownRight, color: '#16a34a' },
             { id: 'daily-issue', label: 'Daily Issue', icon: ArrowUpRight, color: '#ea580c' },
             { id: 'billing', label: 'Billing', icon: FileText, color: '#8b5a2b' },
+            { id: 'purchase-requests', label: 'Purchase Requests', icon: ShoppingCart, color: '#0f766e' },
             { id: 'requisitions', label: 'Requisitions', icon: Plus, color: '#0284c7' },
             { id: 'adjustments', label: 'Adjustments', icon: ShieldAlert, color: '#d97706' },
             { id: 'contractors', label: 'Contractors & Staff', icon: Users, color: '#475569' },
@@ -1254,19 +1376,6 @@ export default function StoreManagement() {
                     <span>Import Excel</span>
                   </button>
                 )}
-
-                <button
-                  onClick={() => setShowAnalytics(prev => !prev)}
-                  className={`btn-subtle-motion store-hub-outline-btn${showAnalytics ? ' is-active' : ''}`}
-                  style={{
-                    ...btnStyle,
-                    backgroundColor: showAnalytics ? '#9a3412' : '#ffffff',
-                    color: showAnalytics ? '#ffffff' : '#9a3412',
-                  }}
-                >
-                  <BarChart3 size={15} color={showAnalytics ? '#ffffff' : '#9a3412'} />
-                  <span>{showAnalytics ? 'Hide Analytics' : 'Analytics'}</span>
-                </button>
 
                 <button
                   onClick={() => {
@@ -1493,7 +1602,7 @@ export default function StoreManagement() {
                 Low Stock Alert: {lowStockItems.length} Store {lowStockItems.length === 1 ? 'Item is' : 'Items are'} below threshold!
               </strong>
               <span style={{ fontSize: '0.75rem', color: '#92400e', lineHeight: 1.2 }}>
-                Generate batch purchase requisitions for Admin approval.
+                Send a Purchase Request directly to the Tally Operator for PO entry.
               </span>
             </div>
           </div>
@@ -1521,15 +1630,6 @@ export default function StoreManagement() {
             <Sparkles size={14} color="#fbbf24" /> Review & Generate Indent
           </button>
         </div>
-      )}
-
-      {/* Store Analytics Section */}
-      {showAnalytics && (
-        <StoreAnalyticsSection
-          items={stockSummaryData?.items || []}
-          dailyIssues={dailyIssuesList}
-          contractors={contractors}
-        />
       )}
 
       {/* Desktop & Mobile KPI Stats Cards Bar */}
@@ -1998,6 +2098,31 @@ export default function StoreManagement() {
         >
           <FileText size={14} />
           <span>Monthly Contractor Billing</span>
+        </button>
+
+        <button
+          ref={el => navTabRefs.current['purchase-requests'] = el}
+          onClick={() => setActiveTab('purchase-requests')}
+          style={{
+            position: 'relative',
+            zIndex: 2,
+            padding: '0.38rem 0.8rem',
+            borderRadius: '6px',
+            border: 'none',
+            backgroundColor: 'transparent',
+            color: activeTab === 'purchase-requests' ? '#ffffff' : '#64748b',
+            fontWeight: 700,
+            fontSize: '0.8rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.35rem',
+            whiteSpace: 'nowrap',
+            transition: 'color 180ms ease'
+          }}
+        >
+          <ShoppingCart size={14} />
+          <span>Purchase Requests (Tally)</span>
         </button>
 
         <button
@@ -2732,80 +2857,145 @@ export default function StoreManagement() {
 
       {/* TAB 3: MATERIAL IN (INWARD STOCK RECEIPTS) */}
       {activeTab === 'material-in' && (
-        <div style={{ backgroundColor: '#ffffff', borderRadius: '14px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
-          <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
-            <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700, color: '#0f172a' }}>
-              Material Inward Receipts Log (Excel Sheet 4)
-            </h3>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', flex: 1, justifyContent: 'flex-end' }}>
-              <div className="store-search-wrap" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.35rem 0.75rem', maxWidth: '280px', flex: 1 }}>
-                <Search size={16} color="#94a3b8" style={{ flexShrink: 0 }} />
-                <input
-                  type="text"
-                  placeholder="Search voucher, bill, supplier, item..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  style={{ width: '100%', border: 'none', outline: 'none', fontSize: '0.85rem' }}
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    title="Clear search"
-                    aria-label="Clear search"
-                    style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, display: 'flex', alignItems: 'center', color: '#94a3b8' }}
-                  >
-                    <X size={15} />
-                  </button>
-                )}
+        <div
+          className="material-in-tab-card"
+          style={{
+            backgroundColor: '#ffffff',
+            borderRadius: '14px',
+            border: '1.5px solid #bbf7d0',
+            borderTop: '4px solid #16a34a',
+            boxShadow: '0 6px 20px rgba(22, 101, 52, 0.07)',
+            overflow: 'hidden',
+          }}
+        >
+          {/* Distinct Tab Workspace Header */}
+          <div
+            style={{
+              padding: '0.65rem 1rem',
+              background: 'linear-gradient(135deg, #f0fdf4 0%, #ecfdf5 60%, #ffffff 100%)',
+              borderBottom: '1px solid #bbf7d0',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.75rem',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap', minWidth: 0 }}>
+              <div
+                style={{
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '9px',
+                  backgroundColor: '#16a34a',
+                  color: '#ffffff',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                  boxShadow: '0 2px 6px rgba(22, 163, 74, 0.25)',
+                }}
+              >
+                <ArrowDownRight size={17} />
               </div>
-              <OrderBySelect
-                value={orderMaterialIn}
-                onChange={(val) => setOrderMaterialIn(val)}
-                options={materialInOrderOptions}
-              />
-              {(user?.role === 'admin' || user?.role === 'store_manager') && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800, color: '#14532d' }}>
+                  Material Inward Receipts Log
+                </h3>
+                <span
+                  style={{
+                    fontSize: '0.68rem',
+                    fontWeight: 800,
+                    padding: '2px 7px',
+                    borderRadius: '999px',
+                    backgroundColor: '#dcfce7',
+                    border: '1px solid #86efac',
+                    color: '#166534',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.03em',
+                  }}
+                >
+                  Sheet 4
+                </span>
+              </div>
+              {orderMaterialIn !== 'draft' && (
+                <MaterialInSummaryBadges
+                  summaryData={materialInSummaryData}
+                  loadingSummary={loadingMaterialInSummary}
+                  itemFilter={selectedMaterialInItemFilter}
+                />
+              )}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              {(user?.role === 'admin' || user?.role === 'tally_operator') && (
                 <button
                   type="button"
                   onClick={() => setIsTallyExportModalOpen(true)}
-                  style={{ padding: '0.5rem 0.95rem', borderRadius: '8px', border: '1px solid #1e3a8a', backgroundColor: '#eff6ff', color: '#1e3a8a', fontWeight: 700, fontSize: '0.84rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
+                  style={{ padding: '0.42rem 0.8rem', borderRadius: '8px', border: '1px solid #1e3a8a', backgroundColor: '#eff6ff', color: '#1e3a8a', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', whiteSpace: 'nowrap' }}
                 >
-                  <FileCode size={16} /> Tally Sync / XML
+                  <FileCode size={15} /> Tally Sync / XML
                 </button>
               )}
               <button
-                onClick={() => navigate('/store-management/material-in')}
-                style={{ padding: '0.5rem 1rem', borderRadius: '8px', border: 'none', backgroundColor: '#16a34a', color: '#ffffff', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
+                type="button"
+                onClick={() => setIsPurchaseRequestModalOpen(true)}
+                style={{ padding: '0.42rem 0.8rem', borderRadius: '8px', border: '1px solid #0f766e', backgroundColor: '#f0fdfa', color: '#0f766e', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', whiteSpace: 'nowrap' }}
               >
-                <ArrowDownRight size={16} /> Record Material In
+                <ShoppingCart size={15} /> + Request Purchase
+              </button>
+              <button
+                onClick={() => navigate('/store-management/material-in')}
+                style={{ padding: '0.42rem 0.9rem', borderRadius: '8px', border: 'none', backgroundColor: '#16a34a', color: '#ffffff', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', whiteSpace: 'nowrap', boxShadow: '0 2px 6px rgba(22, 163, 74, 0.25)' }}
+              >
+                <ArrowDownRight size={15} /> Record Material In
               </button>
             </div>
           </div>
 
+          <StoreMaterialInFilterBar
+            monthFilter={materialInMonthFilter}
+            onMonthChange={handleMaterialInMonthChange}
+            supplierFilter={selectedSupplierFilter}
+            onSupplierChange={handleMaterialInSupplierChange}
+            itemFilter={selectedMaterialInItemFilter}
+            onItemChange={handleMaterialInItemChange}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            onClearSearch={() => { setSearchQuery(''); setPageMaterialIn(1); }}
+            orderValue={orderMaterialIn}
+            onOrderChange={(val) => setOrderMaterialIn(val)}
+            orderOptions={materialInOrderOptions}
+            onResetAll={handleResetMaterialInFilters}
+            summaryData={materialInSummaryData}
+            fallbackSuppliers={suppliers}
+            fallbackItems={itemsList}
+          />
+
           <div className="desktop-table-view" style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
-              <thead style={{ backgroundColor: '#f0fdf4', borderBottom: '2px solid #bbf7d0' }}>
+              <thead style={{ backgroundColor: '#f8fafc', borderBottom: '2px solid #e2e8f0' }}>
                 <tr>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Month</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Date</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Bill #</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Tally PO / Co.</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Supplier Name</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Item Code</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#166534' }}>Item Name</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#166534' }}>Qty</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#166534' }}>Unit</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#166534' }}>Bill Rate (₹)</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#166534' }}>Amount (₹)</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#166534' }}>Tally Sync</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#0f172a' }}>Month</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#0f172a' }}>Date</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#0f172a' }}>Bill #</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#0f172a' }}>Tally PO / Co.</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#0f172a' }}>Supplier Name</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#0f172a' }}>Item Code</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#0f172a' }}>Item Name</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#0f172a' }}>Qty</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#0f172a' }}>Unit</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#0f172a' }}>Bill Rate (₹)</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#0f172a' }}>Amount (₹)</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#0f172a' }}>Tally Sync</th>
                   {orderMaterialIn === 'draft' ? (
                     <>
-                      <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#166534' }}>Status</th>
-                      <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#166534' }}>Actions</th>
+                      <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#0f172a' }}>Status</th>
+                      <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#0f172a' }}>Actions</th>
                     </>
                   ) : (
                     user?.role === 'admin' && (
-                      <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#166534' }}>Admin Controls</th>
+                      <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#0f172a' }}>Admin Controls</th>
                     )
                   )}
                 </tr>
@@ -2815,8 +3005,25 @@ export default function StoreManagement() {
                   <TableSkeleton rows={8} cols={orderMaterialIn === 'draft' ? 14 : (user?.role === 'admin' ? 13 : 12)} />
                 ) : displayMaterialIn.length === 0 ? (
                   <tr>
-                    <td colSpan={orderMaterialIn === 'draft' ? 14 : (user?.role === 'admin' ? 13 : 12)} style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
-                      {orderMaterialIn === 'draft' ? 'No material inward drafts saved.' : 'No material inward records found.'}
+                    <td colSpan={orderMaterialIn === 'draft' ? 14 : (user?.role === 'admin' ? 13 : 12)} style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.6rem' }}>
+                        <span>
+                          {orderMaterialIn === 'draft'
+                            ? 'No material inward drafts match your current filter.'
+                            : (materialInMonthFilter !== 'all' || selectedSupplierFilter || selectedMaterialInItemFilter || searchQuery
+                              ? 'No material inward records match the selected filters.'
+                              : 'No material inward records found.')}
+                        </span>
+                        {(materialInMonthFilter !== 'all' || selectedSupplierFilter || selectedMaterialInItemFilter || searchQuery) && (
+                          <button
+                            type="button"
+                            onClick={handleResetMaterialInFilters}
+                            style={{ padding: '0.4rem 0.9rem', borderRadius: '8px', border: '1px solid #86efac', backgroundColor: '#f0fdf4', color: '#166534', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                          >
+                            <RotateCcw size={13} /> Clear Filters
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ) : (
@@ -2841,8 +3048,8 @@ export default function StoreManagement() {
                         cursor: 'pointer'
                       }}
                     >
-                    <td style={{ padding: '0.85rem 1rem', color: '#64748b' }}>{row.month_year || 'Jul-26'}</td>
-                    <td style={{ padding: '0.85rem 1rem' }}>{row.inward_date}</td>
+                    <td style={{ padding: '0.85rem 1rem', color: '#64748b', whiteSpace: 'nowrap' }}>{row.month_year || '—'}</td>
+                    <td style={{ padding: '0.85rem 1rem', whiteSpace: 'nowrap' }}>{row.inward_date}</td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 700, color: '#0f172a' }}>{row.bill_no}</td>
                     <td style={{ padding: '0.85rem 1rem', fontSize: '0.78rem' }}>
                       {row.tally_po_no ? (
@@ -2857,7 +3064,7 @@ export default function StoreManagement() {
                       )}
                     </td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>{row.supplier_name}</td>
-                    <td style={{ padding: '0.85rem 1rem', fontWeight: 700, color: '#1e293b' }}>{row.item_code}</td>
+                    <td style={{ padding: '0.85rem 1rem', fontWeight: 700, color: '#1e293b', whiteSpace: 'nowrap' }}>{row.item_code}</td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>{row.item_name}</td>
                     <td style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#16a34a' }}>{row.qty}</td>
                     <td style={{ padding: '0.85rem 1rem', textAlign: 'center', color: '#64748b' }}>{row.unit}</td>
@@ -2939,12 +3146,55 @@ export default function StoreManagement() {
                 );
               }))}
               </tbody>
+              {orderMaterialIn !== 'draft' && displayMaterialIn.length > 0 && materialInSummaryData?.summary && (
+                <tfoot>
+                  <tr style={{ backgroundColor: '#f8fafc', borderTop: '2px solid #e2e8f0' }}>
+                    <td colSpan={7} style={{ padding: '0.7rem 1rem', fontWeight: 800, color: '#0f172a', fontSize: '0.8rem' }}>
+                      Filtered Total ({materialInSummaryData.summary.total_entries} {materialInSummaryData.summary.total_entries === 1 ? 'entry' : 'entries'} across {materialInSummaryData.summary.unique_bills} {materialInSummaryData.summary.unique_bills === 1 ? 'bill' : 'bills'})
+                    </td>
+                    <td style={{ padding: '0.7rem 1rem', textAlign: 'right', fontWeight: 800, color: '#0f172a', fontSize: '0.82rem' }}>
+                      {materialInSummaryData.summary.single_unit
+                        ? Number(materialInSummaryData.summary.total_qty || 0).toLocaleString('en-IN', { minimumFractionDigits: 3, maximumFractionDigits: 3 })
+                        : 'Mixed'}
+                    </td>
+                    <td style={{ padding: '0.7rem 1rem', textAlign: 'center', fontWeight: 700, color: '#0f172a', fontSize: '0.78rem' }}>
+                      {materialInSummaryData.summary.single_unit || 'Multi'}
+                    </td>
+                    <td style={{ padding: '0.7rem 1rem', textAlign: 'right', fontWeight: 700, color: '#0f172a', fontSize: '0.78rem' }}>
+                      {selectedMaterialInItemFilter && materialInSummaryData.summary.avg_rate !== null
+                        ? `Avg ₹ ${Number(materialInSummaryData.summary.avg_rate).toFixed(2)}`
+                        : '—'}
+                    </td>
+                    <td style={{ padding: '0.7rem 1rem', textAlign: 'right', fontWeight: 800, color: '#0f172a', fontSize: '0.85rem' }}>
+                      ₹ {Number(materialInSummaryData.summary.total_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                    <td colSpan={user?.role === 'admin' ? 2 : 1} />
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
 
           {/* Mobile Material In Card List */}
           <div className="mobile-only" style={{ padding: '0.85rem' }}>
-            {displayMaterialIn.map((row, idx) => (
+            {displayMaterialIn.length === 0 ? (
+              <div style={{ padding: '2rem 1rem', textAlign: 'center', color: '#64748b', fontSize: '0.85rem' }}>
+                <div style={{ marginBottom: '0.6rem' }}>
+                  {orderMaterialIn === 'draft'
+                    ? 'No material inward drafts match your current filter.'
+                    : 'No material inward records match the selected filters.'}
+                </div>
+                {(materialInMonthFilter !== 'all' || selectedSupplierFilter || selectedMaterialInItemFilter || searchQuery) && (
+                  <button
+                    type="button"
+                    onClick={handleResetMaterialInFilters}
+                    style={{ padding: '0.4rem 0.9rem', borderRadius: '8px', border: '1px solid #86efac', backgroundColor: '#f0fdf4', color: '#166534', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                  >
+                    <RotateCcw size={13} /> Clear Filters
+                  </button>
+                )}
+              </div>
+            ) : displayMaterialIn.map((row, idx) => (
               <div
                 key={idx}
                 onClick={() => {
@@ -3337,6 +3587,235 @@ export default function StoreManagement() {
       )}
 
 
+
+      {/* TAB: STORE PURCHASE REQUESTS (METHOD A -> TALLY OPERATOR) */}
+      {activeTab === 'purchase-requests' && (
+        <div style={{ backgroundColor: '#ffffff', borderRadius: '14px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+          <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <ShoppingCart size={18} color="#0f766e" /> Store Purchase Requests (Method A → Tally Operator)
+              </h3>
+              <p style={{ margin: '2px 0 0', fontSize: '0.8rem', color: '#64748b' }}>
+                1. Store raises Purchase Request ➔ 2. Tally Operator issues PO (MPO/...) ➔ 3. Material In receives against Open PO
+              </p>
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              <select
+                value={prStatusFilter}
+                onChange={(e) => {
+                  setPrStatusFilter(e.target.value);
+                  setPagePurchaseRequests(1);
+                }}
+                style={{ padding: '0.45rem 0.7rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.8rem', fontWeight: 700 }}
+              >
+                <option value="all">All Requests</option>
+                <option value="pending_tally">Pending Tally PO</option>
+                <option value="po_issued">PO Issued (Ready to Receive)</option>
+                <option value="partial_received">Partially Received</option>
+                <option value="received">Fully Received</option>
+                <option value="rejected">Rejected</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setIsPurchaseRequestModalOpen(true)}
+                style={{
+                  padding: '0.5rem 1rem',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: '#0f766e',
+                  color: '#ffffff',
+                  fontWeight: 700,
+                  fontSize: '0.84rem',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <Plus size={16} /> New Purchase Request
+              </button>
+            </div>
+          </div>
+
+          <div style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+            {loading ? (
+              <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>Loading Purchase Requests...</div>
+            ) : purchaseRequestsList.length === 0 ? (
+              <div style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
+                No Purchase Requests found. Click &ldquo;New Purchase Request&rdquo; to indent materials to the Tally Operator.
+              </div>
+            ) : (
+              purchaseRequestsList.map((pr) => {
+                const statusBadgeMap = {
+                  pending_tally:    { label: 'Pending Tally PO',   bg: '#fff7ed', color: '#c2410c', border: '#fed7aa' },
+                  po_issued:        { label: 'PO Issued (Tally)',  bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe' },
+                  partial_received: { label: 'Partially Received', bg: '#fefce8', color: '#a16207', border: '#fef08a' },
+                  received:         { label: 'Fully Received',     bg: '#f0fdf4', color: '#15803d', border: '#bbf7d0' },
+                  rejected:         { label: 'Rejected',           bg: '#fef2f2', color: '#dc2626', border: '#fecaca' },
+                  cancelled:        { label: 'Cancelled',          bg: '#f8fafc', color: '#64748b', border: '#e2e8f0' },
+                };
+                const badge = statusBadgeMap[pr.status] || statusBadgeMap.pending_tally;
+                const hasOpenPO = (pr.items || []).some((it) => ['po_issued', 'partial_received'].includes(it.line_status) && Number(it.remaining_qty || 0) > 0);
+                const hasReceipts = (pr.items || []).some((it) => Number(it.received_qty || 0) > 0);
+                const canCancel = !hasReceipts && ['pending_tally', 'po_issued'].includes(pr.status);
+
+                return (
+                  <div
+                    key={pr.id}
+                    style={{
+                      borderRadius: '12px',
+                      border: hasOpenPO ? '1.5px solid #93c5fd' : '1px solid #e2e8f0',
+                      overflow: 'hidden',
+                      backgroundColor: '#ffffff',
+                    }}
+                  >
+                    <div
+                      style={{
+                        padding: '0.75rem 1rem',
+                        backgroundColor: '#f8fafc',
+                        borderBottom: '1px solid #e2e8f0',
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.5rem',
+                      }}
+                    >
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem' }}>
+                        <span style={{ fontFamily: 'monospace', fontWeight: 850, color: '#0f172a', fontSize: '0.92rem' }}>
+                          {pr.request_no}
+                        </span>
+                        <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800, backgroundColor: badge.bg, color: badge.color, border: `1px solid ${badge.border}` }}>
+                          {badge.label}
+                        </span>
+                        <span style={{ fontSize: '0.73rem', fontWeight: 700, color: '#64748b' }}>
+                          Urgency: {(pr.urgency || 'normal').toUpperCase()}
+                          {pr.production_unit_name ? ` • ${pr.production_unit_name}` : ''}
+                        </span>
+                      </div>
+
+                      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        {hasOpenPO && (
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/store-management/material-in?pr=${pr.id}`)}
+                            style={{
+                              padding: '0.4rem 0.85rem',
+                              borderRadius: '8px',
+                              border: 'none',
+                              backgroundColor: '#16a34a',
+                              color: '#ffffff',
+                              fontWeight: 750,
+                              fontSize: '0.78rem',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                            }}
+                          >
+                            <ClipboardCheck size={14} /> Receive Material Against PO
+                          </button>
+                        )}
+                        {canCancel && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!window.confirm(`Cancel Purchase Request #${pr.request_no}?`)) return;
+                              try {
+                                await api.post(`/store/purchase-requests/${pr.id}/cancel/`);
+                                fetchTabData('purchase-requests', true);
+                              } catch (err) {
+                                alert(err.response?.data?.detail || 'Failed to cancel purchase request.');
+                              }
+                            }}
+                            style={{
+                              padding: '0.4rem 0.7rem',
+                              borderRadius: '8px',
+                              border: '1px solid #cbd5e1',
+                              backgroundColor: '#ffffff',
+                              color: '#64748b',
+                              fontWeight: 600,
+                              fontSize: '0.76rem',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {(pr.remarks || pr.rejection_reason) && (
+                      <div style={{ padding: '0.45rem 1rem', borderBottom: '1px solid #f1f5f9', fontSize: '0.78rem', color: '#475569' }}>
+                        {pr.remarks && <span><strong>Note:</strong> {pr.remarks}</span>}
+                        {pr.rejection_reason && <span style={{ color: '#dc2626', marginLeft: pr.remarks ? '1rem' : 0 }}><strong>Rejection:</strong> {pr.rejection_reason}</span>}
+                      </div>
+                    )}
+
+                    <div style={{ overflowX: 'auto' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                        <thead>
+                          <tr style={{ backgroundColor: '#ffffff', color: '#64748b', textAlign: 'left', borderBottom: '1px solid #f1f5f9' }}>
+                            <th style={{ padding: '0.5rem 0.85rem' }}>Item</th>
+                            <th style={{ padding: '0.5rem 0.7rem' }}>Requested</th>
+                            <th style={{ padding: '0.5rem 0.7rem' }}>Supplier</th>
+                            <th style={{ padding: '0.5rem 0.7rem' }}>Tally PO No.</th>
+                            <th style={{ padding: '0.5rem 0.7rem' }}>Received / PO Qty</th>
+                            <th style={{ padding: '0.5rem 0.85rem' }}>Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(pr.items || []).map((it) => (
+                            <tr key={it.id} style={{ borderTop: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '0.5rem 0.85rem', fontWeight: 700, color: '#0f172a' }}>
+                                {it.item_name} <span style={{ color: '#64748b', fontWeight: 500 }}>({it.item_code})</span>
+                              </td>
+                              <td style={{ padding: '0.5rem 0.7rem' }}>{it.requested_qty} {it.unit}</td>
+                              <td style={{ padding: '0.5rem 0.7rem' }}>{it.supplier_name || <span style={{ color: '#94a3b8' }}>Pending Tally</span>}</td>
+                              <td style={{ padding: '0.5rem 0.7rem' }}>
+                                {it.tally_po_no ? (
+                                  <div>
+                                    <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{it.tally_po_no}</span>
+                                    {it.tally_company && (
+                                      <span style={{ marginLeft: '6px', fontSize: '0.68rem', fontWeight: 700, padding: '1px 5px', borderRadius: '4px', backgroundColor: '#e0e7ff', color: '#3730a3' }}>
+                                        {it.tally_company}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span style={{ color: '#94a3b8' }}>Awaiting PO</span>
+                                )}
+                              </td>
+                              <td style={{ padding: '0.5rem 0.7rem', fontWeight: 700 }}>
+                                {it.received_qty || 0} / {it.target_qty || it.requested_qty} {it.unit}
+                              </td>
+                              <td style={{ padding: '0.5rem 0.85rem', textTransform: 'capitalize', fontWeight: 700 }}>
+                                {String(it.line_status || '').replace('_', ' ')}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div style={{ padding: '0 1rem 1rem' }}>
+            <Pagination
+              currentPage={pagePurchaseRequests}
+              totalPages={Math.ceil(purchaseRequestsTotalCount / ITEMS_PER_PAGE) || 1}
+              onPageChange={setPagePurchaseRequests}
+            />
+          </div>
+        </div>
+      )}
 
       {/* TAB: MATERIAL REQUISITION NOTES (MRN) */}
       {activeTab === 'requisitions' && (
@@ -4823,6 +5302,9 @@ export default function StoreManagement() {
         onUpdated={() => {
           api.get('/suppliers/', { params: { nopage: true } })
             .then(r => setSuppliers(r.data.results || r.data || []));
+          if (activeTab === 'material-in') {
+            fetchMaterialInSummary();
+          }
         }}
       />
 
@@ -4887,6 +5369,16 @@ export default function StoreManagement() {
         onSynced={() => {
           fetchTabData('material-in', true);
           fetchBaselineData();
+        }}
+      />
+
+      <StorePurchaseRequestModal
+        isOpen={isPurchaseRequestModalOpen}
+        onClose={() => setIsPurchaseRequestModalOpen(false)}
+        productionUnits={productionUnits}
+        onSuccess={() => {
+          setActiveTab('purchase-requests');
+          fetchTabData('purchase-requests', true);
         }}
       />
 

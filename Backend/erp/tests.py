@@ -1543,6 +1543,11 @@ class TallyMaterialInSyncTests(APITestCase):
             password='testpassword123',
             role=RoleChoices.STORE_MANAGER,
         )
+        self.tally_operator = User.objects.create_user(
+            username='tally_op_test',
+            password='testpassword123',
+            role=RoleChoices.TALLY_OPERATOR,
+        )
         self.client.force_authenticate(user=self.store_manager)
 
         self.unit11 = ProductionUnit.objects.create(
@@ -1656,6 +1661,11 @@ class TallyMaterialInSyncTests(APITestCase):
         self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
         self.assertEqual(create_res.data['count'], 2)
 
+        # Store Manager cannot preview or export Tally XML; switch to Tally Operator
+        forbidden_prev = self.client.get(reverse('store-tally-bills-preview'), {'company': 'PEPL (Str)', 'status': 'pending'})
+        self.assertEqual(forbidden_prev.status_code, status.HTTP_403_FORBIDDEN)
+        self.client.force_authenticate(user=self.tally_operator)
+
         # Preview bills for PEPL (Str)
         prev_res = self.client.get(reverse('store-tally-bills-preview'), {'company': 'PEPL (Str)', 'status': 'pending'})
         self.assertEqual(prev_res.status_code, status.HTTP_200_OK)
@@ -1753,6 +1763,7 @@ class TallyMaterialInSyncTests(APITestCase):
             tally_po_no='MPO/26-27/PE-01861',
         )
 
+        self.client.force_authenticate(user=self.tally_operator)
         prev_res = self.client.get(reverse('store-tally-bills-preview'), {'company': 'PE (Str)', 'status': 'pending'})
         self.assertEqual(prev_res.status_code, status.HTTP_200_OK)
         bills_by_sup = {b['supplier_name']: b for b in prev_res.data['bills']}
@@ -1789,6 +1800,7 @@ class TallyMaterialInSyncTests(APITestCase):
         self.assertEqual(vch_nums, ['MS-001', 'VP-001'])
 
     def test_tally_master_xml_and_excel_template_import(self):
+        self.client.force_authenticate(user=self.tally_operator)
         # 1. Test Tally XML master import (includes &#4; control entity and double-space item name)
         tally_master_xml = (
             '<ENVELOPE><BODY><IMPORTDATA><REQUESTDATA>'
@@ -1853,6 +1865,123 @@ class TallyMaterialInSyncTests(APITestCase):
         self.assertEqual(self.sup_no_code.tally_ledger_name, 'LOCAL CASH VENDOR')
         self.assertEqual(self.item_unmapped_unit.tally_item_name, 'Hardware Screw 2.5"')
         self.assertEqual(self.item_unmapped_unit.tally_unit, 'No.')
+
+    def test_inline_fix_endpoints_preserve_rates_and_support_mapping_search(self):
+        # Create an inward bill with missing supplier short code and unmapped 'pcs' item unit
+        inward_res = self.client.post('/api/store/material-in/bulk-inward/', {
+            'bill_no': '237',
+            'inward_date': '2026-12-10',
+            'bill_date': '2026-12-10',
+            'supplier': str(self.sup_no_code.id),
+            'production_unit': str(self.unit11.id),
+            'tally_company': 'PEPL (Str)',
+            'items': [
+                {
+                    'item': str(self.item_unmapped_unit.id),
+                    'qty': 10,
+                    'bill_rate': 560.00,
+                    'tally_po_no': '123',
+                },
+            ],
+        }, format='json')
+        self.assertEqual(inward_res.status_code, status.HTTP_201_CREATED)
+
+        # Preview should report raw mapping state and needs_unit_mapping=True
+        self.client.force_authenticate(user=self.tally_operator)
+        prev_res = self.client.get(reverse('store-tally-bills-preview'), {
+            'company': 'PEPL (Str)',
+            'status': 'pending',
+        })
+        self.assertEqual(prev_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(prev_res.data['bills']), 1)
+        bill = prev_res.data['bills'][0]
+        self.assertFalse(bill['is_valid'])
+        self.assertEqual(bill['tally_short_code'], '')
+        self.assertEqual(bill['raw_tally_ledger_name'], '')
+        self.assertIsNone(bill['tally_voucher_no'])
+        self.assertTrue(bill['items'][0]['needs_unit_mapping'])
+        self.assertEqual(bill['items'][0]['raw_tally_unit'], '')
+
+        # Mapping status search filters results while preserving total unmapped counts
+        map_res = self.client.get(reverse('store-tally-mapping-status'), {'search': 'Screw'})
+        self.assertEqual(map_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(map_res.data['suppliers_unmapped_count'], 1)
+        self.assertEqual(len(map_res.data['unmapped_suppliers']), 0)
+        self.assertEqual(len(map_res.data['unmapped_items']), 1)
+        self.assertEqual(map_res.data['unmapped_items'][0]['item_code'], 'RAW-UNM')
+
+        # Patch supplier short code and item tally_unit as the Fix modal does
+        sup_patch = self.client.patch(reverse('supplier-detail', args=[self.sup_no_code.id]), {
+            'tally_short_code': 'lcv',
+            'tally_ledger_name': None,
+        }, format='json')
+        self.assertEqual(sup_patch.status_code, status.HTTP_200_OK)
+        self.assertEqual(sup_patch.data['tally_short_code'], 'LCV')
+
+        self.item_unmapped_unit.reorder_level = Decimal('25.00')
+        self.item_unmapped_unit.save(update_fields=['reorder_level'])
+
+        item_patch = self.client.patch(reverse('store-item-detail', args=[self.item_unmapped_unit.id]), {
+            'tally_unit': 'No.',
+            'tally_item_name': None,
+        }, format='json')
+        self.assertEqual(item_patch.status_code, status.HTTP_200_OK)
+        self.item_unmapped_unit.refresh_from_db()
+        # Partial PATCH must NOT reset base_rate / current_rate / reorder_level
+        # (bulk_inward updated current_rate from 2.00 to bill_rate 560.00)
+        self.assertEqual(self.item_unmapped_unit.base_rate, Decimal('2.00'))
+        self.assertEqual(self.item_unmapped_unit.current_rate, Decimal('560.00'))
+        self.assertEqual(self.item_unmapped_unit.reorder_level, Decimal('25.00'))
+        self.assertEqual(self.item_unmapped_unit.tally_unit, 'No.')
+        self.assertEqual(self.item_unmapped_unit.unit, 'No.')
+
+        # Bill should now be valid with computed Voucher No. 'LCV-237'
+        fixed_res = self.client.get(reverse('store-tally-bills-preview'), {
+            'company': 'PEPL (Str)',
+            'status': 'pending',
+        })
+        self.assertEqual(fixed_res.status_code, status.HTTP_200_OK)
+        fixed_bill = fixed_res.data['bills'][0]
+        self.assertTrue(fixed_bill['is_valid'])
+        self.assertEqual(fixed_bill['tally_voucher_no'], 'LCV-237')
+        self.assertFalse(fixed_bill['items'][0]['needs_unit_mapping'])
+        self.assertEqual(fixed_bill['items'][0]['raw_tally_unit'], 'No.')
+
+    def test_unified_unit_syncs_unit_and_tally_unit_on_create_and_update(self):
+        # Creating a StoreItem via API with only 'unit' auto-populates 'tally_unit'
+        create_res = self.client.post(reverse('store-item-list'), {
+            'item_code': 'UNI-001',
+            'item_name': 'Castor Wheel Unified',
+            'category': str(self.cat.id),
+            'unit': 'pcs',
+            'base_rate': '34.00',
+        }, format='json')
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(create_res.data['unit'], 'No.')
+        self.assertEqual(create_res.data['tally_unit'], 'No.')
+
+        item_id = create_res.data['id']
+        # Updating 'unit' on the StoreItem form also updates 'tally_unit'
+        upd_res = self.client.patch(reverse('store-item-detail', args=[item_id]), {
+            'unit': 'meter',
+        }, format='json')
+        self.assertEqual(upd_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(upd_res.data['unit'], 'Mtr')
+        self.assertEqual(upd_res.data['tally_unit'], 'Mtr')
+
+        # Recording Material Inward picks up the unified Tally UOM
+        inw_res = self.client.post('/api/store/material-in/bulk-inward/', {
+            'bill_no': 'U-100',
+            'inward_date': '2026-12-12',
+            'supplier': str(self.sup_vp.id),
+            'production_unit': str(self.unit11.id),
+            'tally_company': 'PEPL (Str)',
+            'items': [{'item': item_id, 'qty': 5, 'bill_rate': 34.00}],
+        }, format='json')
+        self.assertEqual(inw_res.status_code, status.HTTP_201_CREATED)
+        rec = inw_res.data['records'][0]
+        self.assertEqual(rec['unit'], 'Mtr')
+        self.assertEqual(rec['item_tally_unit'], 'Mtr')
 
 
 class StoreItemQueryPerformanceTests(APITestCase):
@@ -1962,6 +2091,537 @@ class StoreItemQueryPerformanceTests(APITestCase):
         self.assertEqual(len(unit_res.data), 15)
         self.assertLessEqual(len(unit_ctx), 5)
         self.assertEqual(unit_res.data[0]['unit_balance_stock_qty'], 22.0)  # 20 inward + 2 returned in unit
+
+
+class MethodAPurchaseRequestWorkflowTests(APITestCase):
+    """End-to-end verification of Method A: Store PR -> Tally PO -> Open PO Material In -> Void Rollback -> Tally XML."""
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='method_a_admin',
+            password='testpassword123',
+            role=RoleChoices.ADMIN,
+        )
+        self.store_manager = User.objects.create_user(
+            username='method_a_store_mgr',
+            password='testpassword123',
+            role=RoleChoices.STORE_MANAGER,
+        )
+        self.tally_operator = User.objects.create_user(
+            username='method_a_tally_op',
+            password='testpassword123',
+            role=RoleChoices.TALLY_OPERATOR,
+        )
+        self.unit1 = ProductionUnit.objects.create(
+            name='Unit # 01',
+            unit_code='U1_MA',
+            tally_godown_name='Unit # 01',
+        )
+        self.sup_vp = Supplier.objects.create(
+            name='Vinod Packaging Pvt Ltd',
+            tally_ledger_name='Vinod Packaging Pvt Ltd',
+            tally_short_code='VP',
+        )
+        self.sup_ms = Supplier.objects.create(
+            name='Morraco Suppliers',
+            tally_ledger_name='Morraco Suppliers',
+            tally_short_code='MS',
+        )
+        self.cat = StoreItemCategory.objects.create(name='Hardware MA', code='HW_MA')
+        self.item_tape = StoreItem.objects.create(
+            item_code='TAPE-01',
+            item_name='Packing Tape 2 Inch',
+            category=self.cat,
+            unit='pcs',
+            tally_item_name='Packing Tape 2 Inch',
+            tally_unit='No.',
+            base_rate=Decimal('45.00'),
+            current_rate=Decimal('45.00'),
+        )
+        self.item_bolt = StoreItem.objects.create(
+            item_code='BOLT-08',
+            item_name='Hex Bolt 8mm',
+            category=self.cat,
+            unit='pcs',
+            tally_item_name='Hex Bolt 8mm',
+            tally_unit='No.',
+            base_rate=Decimal('5.00'),
+            current_rate=Decimal('5.00'),
+        )
+
+    def test_method_a_full_lifecycle_and_role_permissions(self):
+        from erp.models import Notification
+
+        # 1. Store Manager raises a 2-item Purchase Request
+        self.client.force_authenticate(user=self.store_manager)
+        create_pr = self.client.post('/api/store/purchase-requests/', {
+            'production_unit': str(self.unit1.id),
+            'urgency': 'urgent',
+            'remarks': 'Need tapes and bolts for Unit # 01',
+            'items': [
+                {'item': str(self.item_tape.id), 'requested_qty': '100', 'unit': 'No.', 'remark': 'Clear tape'},
+                {'item': str(self.item_bolt.id), 'requested_qty': '500', 'unit': 'No.'},
+            ],
+        }, format='json')
+        self.assertEqual(create_pr.status_code, status.HTTP_201_CREATED)
+        pr_id = create_pr.data['id']
+        self.assertTrue(create_pr.data['request_no'].startswith('SPR-'))
+        self.assertEqual(create_pr.data['status'], 'pending_tally')
+        self.assertEqual(len(create_pr.data['items']), 2)
+
+        # Tally Operator receives notification
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.tally_operator,
+                link='/tally-portal',
+                title__icontains=create_pr.data['request_no'],
+            ).exists()
+        )
+
+        # Store Manager CANNOT issue a Tally PO or reject request or export Tally XML
+        line_tape_id = create_pr.data['items'][0]['id']
+        line_bolt_id = create_pr.data['items'][1]['id']
+        sm_issue = self.client.post(f'/api/store/purchase-requests/{pr_id}/issue-po/', {
+            'supplier': str(self.sup_vp.id),
+            'tally_po_no': 'MPO/26-27/PEPL-02100',
+        }, format='json')
+        self.assertEqual(sm_issue.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post(f'/api/store/purchase-requests/{pr_id}/reject/', {'reason': 'No'}, format='json').status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post(reverse('store-tally-export-xml'), {'company': 'PEPL (Str)'}, format='json').status_code, status.HTTP_403_FORBIDDEN)
+
+        # 2. Tally Operator cannot create Material In or raise Store Purchase Request
+        self.client.force_authenticate(user=self.tally_operator)
+        self.assertEqual(
+            self.client.post('/api/store/purchase-requests/', {
+                'items': [{'item': str(self.item_tape.id), 'requested_qty': '10'}],
+            }, format='json').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.post('/api/store/material-in/bulk-inward/', {
+                'bill_no': '999',
+                'supplier': str(self.sup_vp.id),
+                'production_unit': str(self.unit1.id),
+                'inward_date': '2026-12-10',
+                'items': [{'item': str(self.item_tape.id), 'qty': 5, 'bill_rate': 45}],
+            }, format='json').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Tally Operator CAN update Supplier short code/ledger & assign PO numbers
+        sup_patch = self.client.patch(reverse('supplier-detail', args=[self.sup_vp.id]), {
+            'tally_short_code': 'vp',
+        }, format='json')
+        self.assertEqual(sup_patch.status_code, status.HTTP_200_OK)
+        self.assertEqual(sup_patch.data['tally_short_code'], 'VP')
+
+        issue_res = self.client.post(f'/api/store/purchase-requests/{pr_id}/issue-po/', {
+            'items': [
+                {
+                    'id': line_tape_id,
+                    'supplier': str(self.sup_vp.id),
+                    'tally_po_no': 'MPO/26-27/PEPL-02100',
+                    'approved_qty': '100',
+                    'expected_rate': '46.00',
+                    'po_date': '2026-12-09',
+                    'po_due_date': '2026-12-15',
+                },
+                {
+                    'id': line_bolt_id,
+                    'supplier': str(self.sup_ms.id),
+                    'tally_po_no': 'MPO/26-27/PE-01890',
+                    'approved_qty': '500',
+                    'expected_rate': '5.50',
+                    'po_date': '2026-12-09',
+                    'po_due_date': '2026-12-18',
+                },
+            ],
+        }, format='json')
+        self.assertEqual(issue_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(issue_res.data['status'], 'po_issued')
+        self.assertEqual(issue_res.data['items'][0]['tally_company'], 'PEPL (Str)')
+        self.assertEqual(issue_res.data['items'][1]['tally_company'], 'PE (Str)')
+
+        # Store Manager receives notification of Tally PO
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.store_manager,
+                title__icontains='Tally PO Issued',
+            ).exists()
+        )
+
+        # Open POs endpoint lists both lines
+        self.client.force_authenticate(user=self.store_manager)
+        open_res = self.client.get('/api/store/purchase-requests/open-pos/')
+        self.assertEqual(open_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(open_res.data['count'], 2)
+
+        # 3. Store Manager records PARTIAL Material In (60 of 100 Tapes) linked to PO line
+        partial_inw = self.client.post('/api/store/material-in/bulk-inward/', {
+            'bill_no': '001',
+            'bill_date': '2026-12-10',
+            'inward_date': '2026-12-10',
+            'supplier': str(self.sup_vp.id),
+            'production_unit': str(self.unit1.id),
+            'items': [
+                {
+                    'item': str(self.item_tape.id),
+                    'qty': 60,
+                    'bill_rate': 46,
+                    'purchase_request_item': line_tape_id,
+                },
+            ],
+        }, format='json')
+        self.assertEqual(partial_inw.status_code, status.HTTP_201_CREATED)
+        rec_partial = partial_inw.data['records'][0]
+        self.assertEqual(rec_partial['tally_po_no'], 'MPO/26-27/PEPL-02100')
+        self.assertEqual(rec_partial['computed_tally_company'], 'PEPL (Str)')
+        partial_inw_id = rec_partial['id']
+
+        pr_after_partial = self.client.get(f'/api/store/purchase-requests/{pr_id}/').data
+        self.assertEqual(pr_after_partial['status'], 'partial_received')
+        self.assertEqual(pr_after_partial['items'][0]['line_status'], 'partial_received')
+        self.assertEqual(pr_after_partial['items'][0]['received_qty'], 60.0)
+        self.assertEqual(pr_after_partial['items'][0]['remaining_qty'], 40.0)
+
+        # Notify Tally Operator about new Material In bill ready for XML export
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.tally_operator,
+                title__icontains='Bill #001',
+                link='/tally-portal',
+            ).exists()
+        )
+
+        # 4. Store Manager receives remaining 40 Tapes (auto-matching by PO No.!) + all 500 Bolts
+        rem_inw = self.client.post('/api/store/material-in/bulk-inward/', {
+            'bill_no': '002',
+            'bill_date': '2026-12-11',
+            'inward_date': '2026-12-11',
+            'supplier': str(self.sup_vp.id),
+            'production_unit': str(self.unit1.id),
+            'items': [
+                {
+                    'item': str(self.item_tape.id),
+                    'qty': 40,
+                    'bill_rate': 46,
+                    'tally_po_no': 'MPO/26-27/PEPL-02100',
+                },
+            ],
+        }, format='json')
+        self.assertEqual(rem_inw.status_code, status.HTTP_201_CREATED)
+
+        bolt_inw = self.client.post('/api/store/material-in/bulk-inward/', {
+            'bill_no': '001',
+            'bill_date': '2026-12-11',
+            'inward_date': '2026-12-11',
+            'supplier': str(self.sup_ms.id),
+            'production_unit': str(self.unit1.id),
+            'items': [
+                {
+                    'item': str(self.item_bolt.id),
+                    'qty': 500,
+                    'bill_rate': 5.5,
+                    'purchase_request_item': line_bolt_id,
+                },
+            ],
+        }, format='json')
+        self.assertEqual(bolt_inw.status_code, status.HTTP_201_CREATED)
+
+        pr_completed = self.client.get(f'/api/store/purchase-requests/{pr_id}/').data
+        self.assertEqual(pr_completed['status'], 'received')
+        self.assertEqual(pr_completed['items'][0]['line_status'], 'received')
+        self.assertEqual(pr_completed['items'][1]['line_status'], 'received')
+        self.assertEqual(self.client.get('/api/store/purchase-requests/open-pos/').data['count'], 0)
+
+        # 5. Tally Operator exports PEPL (Str) XML -> sees VP-001 & VP-002 with PO clearing tags
+        self.client.force_authenticate(user=self.tally_operator)
+        exp_pepl = self.client.post(reverse('store-tally-export-xml'), {
+            'company': 'PEPL (Str)',
+        }, format='json')
+        self.assertEqual(exp_pepl.status_code, status.HTTP_200_OK)
+        xml_str = exp_pepl.content.decode('utf-8')
+        self.assertIn('<VOUCHERNUMBER>VP-001</VOUCHERNUMBER>', xml_str)
+        self.assertIn('<VOUCHERNUMBER>VP-002</VOUCHERNUMBER>', xml_str)
+        self.assertIn('<ORDERNO>MPO/26-27/PEPL-02100</ORDERNO>', xml_str)
+
+        # Cannot reject a Purchase Request that already has Material In receipts
+        rej_blocked = self.client.post(f'/api/store/purchase-requests/{pr_id}/reject/', {'reason': 'Late'}, format='json')
+        self.assertEqual(rej_blocked.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 6. Admin voids the partial inward voucher -> PO status cleanly rolls back to partial_received
+        self.client.force_authenticate(user=self.admin)
+        void_res = self.client.delete(f'/api/store/material-in/{partial_inw_id}/')
+        self.assertEqual(void_res.status_code, status.HTTP_204_NO_CONTENT)
+
+        pr_rolled_back = self.client.get(f'/api/store/purchase-requests/{pr_id}/').data
+        self.assertEqual(pr_rolled_back['status'], 'partial_received')
+        self.assertEqual(pr_rolled_back['items'][0]['line_status'], 'partial_received')
+        self.assertEqual(pr_rolled_back['items'][0]['received_qty'], 40.0)
+        self.assertEqual(pr_rolled_back['items'][0]['remaining_qty'], 60.0)
+
+        # Summary & Open POs reflect rollback accurately
+        open_after_void = self.client.get('/api/store/purchase-requests/open-pos/').data
+        self.assertEqual(open_after_void['count'], 1)
+        self.assertEqual(open_after_void['results'][0]['remaining_qty'], 60.0)
+
+    def test_purchase_request_reject_and_cancel_paths(self):
+        self.client.force_authenticate(user=self.store_manager)
+        pr_res = self.client.post('/api/store/purchase-requests/', {
+            'item': str(self.item_tape.id),
+            'requested_qty': '25',
+        }, format='json')
+        self.assertEqual(pr_res.status_code, status.HTTP_201_CREATED)
+        pr_id = pr_res.data['id']
+
+        self.client.force_authenticate(user=self.tally_operator)
+        rej_res = self.client.post(f'/api/store/purchase-requests/{pr_id}/reject/', {
+            'reason': 'Stock already available in Unit 05',
+        }, format='json')
+        self.assertEqual(rej_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(rej_res.data['status'], 'rejected')
+        self.assertEqual(rej_res.data['items'][0]['line_status'], 'rejected')
+
+        # Second request cancelled cleanly by Store Manager
+        self.client.force_authenticate(user=self.store_manager)
+        pr2 = self.client.post('/api/store/purchase-requests/', {
+            'item': str(self.item_bolt.id),
+            'requested_qty': '10',
+        }, format='json').data
+        can_res = self.client.post(f'/api/store/purchase-requests/{pr2["id"]}/cancel/')
+        self.assertEqual(can_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(can_res.data['status'], 'cancelled')
+
+
+class StoreMaterialInFilterTests(APITestCase):
+    """
+    Verify composable filtering, summary KPIs, faceted dropdown options,
+    ordering, and Excel export for Material In (Sheet 4).
+    """
+
+    def setUp(self):
+        self.store_mgr = User.objects.create_user(
+            username='matin_filter_mgr',
+            password='testpassword123',
+            role=RoleChoices.STORE_MANAGER,
+        )
+        self.client.force_authenticate(user=self.store_mgr)
+        self.unit = ProductionUnit.objects.create(name='Unit Filter', unit_code='UF1')
+        self.cat = StoreItemCategory.objects.create(name='Paints', code='PNT')
+
+        self.sup_ramesh = Supplier.objects.create(name='Ramesh Paint', tally_short_code='RP')
+        self.sup_marudhra = Supplier.objects.create(name='Marudhra Chemicals', tally_short_code='MC')
+        self.sup_unused = Supplier.objects.create(name='Unused Hardware', tally_short_code='UH')
+
+        self.item_black = StoreItem.objects.create(
+            item_code='IT551',
+            item_name='N C Matt Black Duco 20ltr 1 Balti',
+            category=self.cat,
+            unit='ltr',
+            base_rate=Decimal('260.00'),
+            current_rate=Decimal('263.95'),
+        )
+        self.item_white = StoreItem.objects.create(
+            item_code='IT556',
+            item_name='Nc Finish White 20 Ltr Balti',
+            category=self.cat,
+            unit='ltr',
+            base_rate=Decimal('300.00'),
+            current_rate=Decimal('303.00'),
+        )
+        self.item_sand = StoreItem.objects.create(
+            item_code='IT610',
+            item_name='Emery Cloth Roll 120',
+            category=self.cat,
+            unit='pcs',
+            base_rate=Decimal('50.00'),
+            current_rate=Decimal('50.00'),
+        )
+
+        # Dec-26: Ramesh Paint (Bill 4184 -> Black + White; Bill 4190 -> White)
+        StoreMaterialIn.objects.create(
+            voucher_no='INW-F-001',
+            inward_date='2026-12-10',
+            month_year='Dec-26',
+            bill_no='4184',
+            supplier=self.sup_ramesh,
+            item=self.item_black,
+            qty=Decimal('40.000'),
+            unit='ltr',
+            bill_rate=Decimal('263.95'),
+            total_amount=Decimal('10558.00'),
+            production_unit=self.unit,
+        )
+        StoreMaterialIn.objects.create(
+            voucher_no='INW-F-002',
+            inward_date='2026-12-10',
+            month_year='Dec-26',
+            bill_no='4184',
+            supplier=self.sup_ramesh,
+            item=self.item_white,
+            qty=Decimal('60.000'),
+            unit='ltr',
+            bill_rate=Decimal('303.00'),
+            total_amount=Decimal('18180.00'),
+            production_unit=self.unit,
+        )
+        # Dec-26: Marudhra Chemicals (Bill 10978 -> White; plus Bill 4184 -> Sanding Roll pcs to test unique bills & multi-unit)
+        StoreMaterialIn.objects.create(
+            voucher_no='INW-F-003',
+            inward_date='2026-12-09',
+            month_year='Dec-26',
+            bill_no='10978',
+            supplier=self.sup_marudhra,
+            item=self.item_white,
+            qty=Decimal('40.000'),
+            unit='ltr',
+            bill_rate=Decimal('290.00'),
+            total_amount=Decimal('11600.00'),
+            production_unit=self.unit,
+        )
+        StoreMaterialIn.objects.create(
+            voucher_no='INW-F-004',
+            inward_date='2026-12-05',
+            month_year='',  # intentionally blank to verify inward_date fallback
+            bill_no='4184',
+            supplier=self.sup_marudhra,
+            item=self.item_sand,
+            qty=Decimal('10.000'),
+            unit='pcs',
+            bill_rate=Decimal('50.00'),
+            total_amount=Decimal('500.00'),
+            production_unit=self.unit,
+        )
+        # Nov-26: Ramesh Paint (Bill 3900 -> White)
+        StoreMaterialIn.objects.create(
+            voucher_no='INW-F-005',
+            inward_date='2026-11-18',
+            month_year='Nov-26',
+            bill_no='3900',
+            supplier=self.sup_ramesh,
+            item=self.item_white,
+            qty=Decimal('20.000'),
+            unit='ltr',
+            bill_rate=Decimal('295.00'),
+            total_amount=Decimal('5900.00'),
+            production_unit=self.unit,
+        )
+
+    def test_single_and_combined_material_in_filters(self):
+        # 1. Supplier only
+        res_sup = self.client.get('/api/store/material-in/', {'supplier': str(self.sup_ramesh.id)})
+        self.assertEqual(res_sup.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_sup.data['count'], 3)
+
+        # 2. Month only (YYYY-MM) - includes blank month_year row dated Dec-26
+        res_month_iso = self.client.get('/api/store/material-in/', {'month': '2026-12'})
+        self.assertEqual(res_month_iso.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_month_iso.data['count'], 4)
+
+        # Month only (legacy MMM-YY)
+        res_month_legacy = self.client.get('/api/store/material-in/', {'month': 'Nov-26'})
+        self.assertEqual(res_month_legacy.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_month_legacy.data['count'], 1)
+        self.assertEqual(res_month_legacy.data['results'][0]['voucher_no'], 'INW-F-005')
+
+        # 3. Item only
+        res_item = self.client.get('/api/store/material-in/', {'item': str(self.item_white.id)})
+        self.assertEqual(res_item.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_item.data['count'], 3)
+
+        # 4. Supplier + Month
+        res_sup_mo = self.client.get('/api/store/material-in/', {
+            'supplier': str(self.sup_ramesh.id),
+            'month': '2026-12',
+        })
+        self.assertEqual(res_sup_mo.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_sup_mo.data['count'], 2)
+
+        # 5. Item + Month
+        res_item_mo = self.client.get('/api/store/material-in/', {
+            'item': str(self.item_white.id),
+            'month': '2026-12',
+        })
+        self.assertEqual(res_item_mo.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_item_mo.data['count'], 2)
+
+        # 6. Supplier + Item + Month
+        res_all3 = self.client.get('/api/store/material-in/', {
+            'supplier': str(self.sup_marudhra.id),
+            'item': str(self.item_white.id),
+            'month': '2026-12',
+        })
+        self.assertEqual(res_all3.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_all3.data['count'], 1)
+        self.assertEqual(res_all3.data['results'][0]['voucher_no'], 'INW-F-003')
+
+        # 7. Invalid UUID does not crash
+        res_bad = self.client.get('/api/store/material-in/', {'supplier': 'not-a-uuid'})
+        self.assertEqual(res_bad.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_bad.data['count'], 0)
+
+    def test_summary_aggregates_and_faceted_counts(self):
+        # All Dec-26: multi-unit (ltr + pcs), 2 suppliers sharing Bill 4184 => 3 unique (supplier, bill_no) bills
+        sum_dec = self.client.get('/api/store/material-in/summary/', {'month': '2026-12'})
+        self.assertEqual(sum_dec.status_code, status.HTTP_200_OK)
+        s_dec = sum_dec.data['summary']
+        self.assertEqual(s_dec['total_entries'], 4)
+        self.assertEqual(s_dec['unique_bills'], 3)
+        self.assertEqual(s_dec['unique_suppliers'], 2)
+        self.assertIsNone(s_dec['single_unit'])
+        self.assertEqual(len(s_dec['qty_by_unit']), 2)
+        self.assertAlmostEqual(s_dec['total_amount'], 40838.00, places=2)
+
+        # Item + Month: White Balti in Dec-26 => 100 ltr across 2 suppliers, weighted avg rate = 297.80
+        sum_item_mo = self.client.get('/api/store/material-in/summary/', {
+            'item': str(self.item_white.id),
+            'month': '2026-12',
+        })
+        self.assertEqual(sum_item_mo.status_code, status.HTTP_200_OK)
+        s_im = sum_item_mo.data['summary']
+        self.assertEqual(s_im['total_entries'], 2)
+        self.assertEqual(s_im['single_unit'], 'ltr')
+        self.assertAlmostEqual(s_im['total_qty'], 100.0, places=3)
+        self.assertAlmostEqual(s_im['total_amount'], 29780.0, places=2)
+        self.assertAlmostEqual(s_im['avg_rate'], 297.80, places=2)
+        self.assertAlmostEqual(s_im['min_rate'], 290.00, places=2)
+        self.assertAlmostEqual(s_im['max_rate'], 303.00, places=2)
+
+        # Facet check: Under Ramesh Paint + Dec-26, available_months still reports Nov-26 (1 entry for Ramesh)
+        sum_sup_mo = self.client.get('/api/store/material-in/summary/', {
+            'supplier': str(self.sup_ramesh.id),
+            'month': '2026-12',
+        })
+        self.assertEqual(sum_sup_mo.status_code, status.HTTP_200_OK)
+        months_map = {m['value']: m['count'] for m in sum_sup_mo.data['available_months']}
+        self.assertEqual(months_map.get('2026-12'), 2)
+        self.assertEqual(months_map.get('2026-11'), 1)
+
+        # Under Ramesh + Dec-26, item_sand has 0 entries while black=1, white=1
+        items_map = {it['item_code']: it['entry_count'] for it in sum_sup_mo.data['items']}
+        self.assertEqual(items_map.get('IT551'), 1)
+        self.assertEqual(items_map.get('IT556'), 1)
+        self.assertEqual(items_map.get('IT610'), 0)
+
+    def test_ordering_and_search(self):
+        # Oldest first
+        res_asc = self.client.get('/api/store/material-in/', {
+            'supplier': str(self.sup_ramesh.id),
+            'ordering': 'inward_date,created_at',
+        })
+        self.assertEqual(res_asc.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_asc.data['results'][0]['voucher_no'], 'INW-F-005')
+
+        # Search combined with month filter
+        res_search = self.client.get('/api/store/material-in/', {
+            'month': '2026-12',
+            'search': '10978',
+        })
+        self.assertEqual(res_search.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_search.data['count'], 1)
+        self.assertEqual(res_search.data['results'][0]['voucher_no'], 'INW-F-003')
+
+
 
 
 

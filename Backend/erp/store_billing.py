@@ -70,33 +70,45 @@ def parse_month_param(month_raw):
     return None, None, text, text
 
 
-def filter_issues_by_month(qs, month_raw):
-    """Filter StoreDailyIssue queryset by month_raw safely across issue_date and legacy month_year."""
+def filter_queryset_by_month(qs, month_raw, date_field='issue_date', month_field='month_year'):
+    """Filter a date+month_year ledger queryset safely across YYYY-MM, MMM-YY, and 'all'."""
     yr, mo, legacy_code, display_label = parse_month_param(month_raw)
     if legacy_code == 'all':
         return qs, legacy_code, display_label
 
     if yr and mo:
+        abbr_full_yr = f"{MONTH_ABBRS[mo - 1]}-{yr}"
+        date_year_q = {f'{date_field}__year': yr, f'{date_field}__month': mo}
         month_q = (
             (
-                Q(issue_date__year=yr, issue_date__month=mo)
-                & (Q(month_year__iexact=legacy_code) | Q(month_year__isnull=True) | Q(month_year=''))
+                Q(**date_year_q)
+                & (
+                    Q(**{f'{month_field}__iexact': legacy_code})
+                    | Q(**{f'{month_field}__iexact': abbr_full_yr})
+                    | Q(**{f'{month_field}__iexact': display_label})
+                    | Q(**{f'{month_field}__isnull': True})
+                    | Q(**{month_field: ''})
+                )
             )
-            | Q(month_year__iexact=legacy_code)
+            | Q(**{f'{month_field}__iexact': legacy_code})
+            | Q(**{f'{month_field}__iexact': abbr_full_yr})
+            | Q(**{f'{month_field}__iexact': display_label})
         )
         return qs.filter(month_q), legacy_code, display_label
 
-    return qs.filter(month_year__icontains=legacy_code), legacy_code, display_label
+    return qs.filter(**{f'{month_field}__icontains': legacy_code}), legacy_code, display_label
 
 
-def get_available_billing_months():
-    """
-    Return distinct months present in StoreDailyIssue (newest first),
-    plus current month if no records exist yet.
-    """
+def filter_issues_by_month(qs, month_raw):
+    """Filter StoreDailyIssue queryset by month_raw safely across issue_date and legacy month_year."""
+    return filter_queryset_by_month(qs, month_raw, date_field='issue_date', month_field='month_year')
+
+
+def get_available_months_for_model(model_cls, date_field='issue_date', month_field='month_year', include_current=True):
+    """Return distinct months present in a store ledger model (newest first)."""
     found = {}
 
-    for dt, my in StoreDailyIssue.objects.values_list('issue_date', 'month_year').distinct():
+    for dt, my in model_cls.objects.values_list(date_field, month_field).distinct():
         yr, mo, legacy, display = None, None, None, None
         if my and str(my).strip():
             yr, mo, legacy, display = parse_month_param(my)
@@ -108,18 +120,27 @@ def get_available_billing_months():
             key = f"{yr:04d}-{mo:02d}"
             found[key] = {'value': key, 'legacy': legacy, 'label': display, 'year': yr, 'month': mo}
 
-    today = timezone.localdate()
-    cur_key = f"{today.year:04d}-{today.month:02d}"
-    if cur_key not in found:
-        found[cur_key] = {
-            'value': cur_key,
-            'legacy': f"{MONTH_ABBRS[today.month - 1]}-{str(today.year)[-2:]}",
-            'label': f"{MONTH_NAMES[today.month - 1]} {today.year}",
-            'year': today.year,
-            'month': today.month,
-        }
+    if include_current:
+        today = timezone.localdate()
+        cur_key = f"{today.year:04d}-{today.month:02d}"
+        if cur_key not in found:
+            found[cur_key] = {
+                'value': cur_key,
+                'legacy': f"{MONTH_ABBRS[today.month - 1]}-{str(today.year)[-2:]}",
+                'label': f"{MONTH_NAMES[today.month - 1]} {today.year}",
+                'year': today.year,
+                'month': today.month,
+            }
 
     return sorted(found.values(), key=lambda x: (x['year'], x['month']), reverse=True)
+
+
+def get_available_billing_months():
+    """
+    Return distinct months present in StoreDailyIssue (newest first),
+    plus current month if no records exist yet.
+    """
+    return get_available_months_for_model(StoreDailyIssue, date_field='issue_date', month_field='month_year', include_current=True)
 
 
 def aggregate_item_totals(issues, is_chargeable=True):
