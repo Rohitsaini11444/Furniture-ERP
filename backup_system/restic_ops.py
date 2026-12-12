@@ -7,6 +7,8 @@ import subprocess
 from pathlib import Path
 from .config import RESTIC_EXE
 
+NO_WINDOW_FLAG = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 class ResticExecutionError(Exception):
     pass
 
@@ -16,7 +18,7 @@ def _run_restic(args: list, restic_key: str, check_rc: bool = True) -> subproces
     env["RESTIC_PASSWORD"] = restic_key
 
     cmd = [str(RESTIC_EXE)] + args
-    res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    res = subprocess.run(cmd, env=env, capture_output=True, text=True, creationflags=NO_WINDOW_FLAG)
 
     if check_rc and res.returncode != 0:
         raise ResticExecutionError(

@@ -99,16 +99,46 @@ class IsMerchant(BasePermission):
         )
 
 
-class IsSupplierManager(BasePermission):
-    """Allow access to Admin, Store Manager, or Supervisor users to manage supplier profiles."""
-    message = "Access restricted to Admin, Store Manager, or Supervisor users."
+class IsTallyOperator(BasePermission):
+    """Allow access to Admin or Tally Operator users."""
+    message = "Access restricted to Admin or Tally Operator users."
 
     def has_permission(self, request, view):
         user = request.user
         if not (user and user.is_authenticated):
             return False
         return bool(
-            user.role in ('admin', 'store_manager', 'supervisor') or
+            user.role in ('admin', 'tally_operator') or
+            user.is_superuser or
+            user.is_staff
+        )
+
+
+class IsStoreOrTally(BasePermission):
+    """Allow access to Admin, Store Manager, or Tally Operator users."""
+    message = "Access restricted to Admin, Store Manager, or Tally Operator users."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        return bool(
+            user.role in ('admin', 'store_manager', 'tally_operator') or
+            user.is_superuser or
+            user.is_staff
+        )
+
+
+class IsSupplierManager(BasePermission):
+    """Allow access to Admin, Store Manager, Tally Operator, or Supervisor users to manage supplier profiles."""
+    message = "Access restricted to Admin, Store Manager, Tally Operator, or Supervisor users."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        return bool(
+            user.role in ('admin', 'store_manager', 'tally_operator', 'supervisor') or
             user.is_superuser or
             user.is_staff
         )

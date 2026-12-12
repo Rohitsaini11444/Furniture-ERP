@@ -21,7 +21,7 @@ from .views import (
     ProductionUnitViewSet, BuyerUnitAllocationViewSet, UnitWorkReallocationViewSet, WorkloadReallocationView,
     SampleExcelExportView, FinishExcelExportView, FinishExcelImportView,
     SampleBulkDeleteView, FinishBulkDeleteView,
-    StoreItemCategoryViewSet, StoreItemViewSet, ContractorPersonViewSet, StorePurchaseOrderViewSet, StoreMaterialInViewSet, StoreDailyIssueViewSet, StoreMaterialReturnViewSet,
+    StoreItemCategoryViewSet, StoreItemViewSet, ContractorPersonViewSet, StorePurchaseOrderViewSet, StorePurchaseRequestViewSet, StoreMaterialInViewSet, StoreDailyIssueViewSet, StoreMaterialReturnViewSet,
     StoreRequisitionViewSet, StoreStockAdjustmentViewSet,
     StoreStockSummaryView, MonthlyContractorBillingView,
     StoreBillingOverviewView, ContractorMonthlyMatrixView,
@@ -40,6 +40,7 @@ router.register(r'store/categories', StoreItemCategoryViewSet, basename='store-c
 router.register(r'store/items', StoreItemViewSet, basename='store-item')
 router.register(r'store/contractor-persons', ContractorPersonViewSet, basename='contractor-person')
 router.register(r'store/purchase-orders', StorePurchaseOrderViewSet, basename='store-po')
+router.register(r'store/purchase-requests', StorePurchaseRequestViewSet, basename='store-purchase-request')
 router.register(r'store/material-in', StoreMaterialInViewSet, basename='store-material-in')
 router.register(r'store/daily-issues', StoreDailyIssueViewSet, basename='store-daily-issue')
 router.register(r'store/material-returns', StoreMaterialReturnViewSet, basename='store-material-return')

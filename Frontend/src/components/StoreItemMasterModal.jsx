@@ -3,22 +3,23 @@ import { X, Warehouse, DollarSign, Image as ImageIcon, CheckCircle, AlertCircle,
 import api from '../api/axios';
 import CustomFileUpload from './CustomFileUpload';
 import StoreCategoryModal from './StoreCategoryModal';
+import { STORE_UNIT_OPTIONS, normalizeStoreUnit } from '../utils/formatters';
 
 export default function StoreItemMasterModal({ isOpen, onClose, item, categories = [], onSuccess, onCategoryAdded }) {
   const [formData, setFormData] = useState({
     item_code: '',
     item_name: '',
     category: '',
-    unit: 'pcs',
+    unit: 'No.',
     base_rate: '0.00',
     current_rate: '0.00',
     weight: '',
     default_status: 'charge',
     reorder_level: '10.00',
     tally_item_name: '',
-    tally_unit: '',
     remark: '',
   });
+  const [customUnitMode, setCustomUnitMode] = useState(false);
 
   const [formErrors, setFormErrors] = useState({});
   const [imageFile, setImageFile] = useState(null);
@@ -38,20 +39,21 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
     if (item) {
       const bRate = item.base_rate !== undefined && item.base_rate !== null ? String(item.base_rate) : '0.00';
       const cRate = item.current_rate !== undefined && item.current_rate !== null ? String(item.current_rate) : bRate;
+      const normalizedUnit = normalizeStoreUnit(item.tally_unit || item.unit);
       setFormData({
         item_code: item.item_code || '',
         item_name: item.item_name || '',
         category: item.category || '',
-        unit: item.unit || 'pcs',
+        unit: normalizedUnit,
         base_rate: bRate,
         current_rate: cRate,
         weight: item.weight || '',
         default_status: item.default_status || 'charge',
         reorder_level: item.reorder_level || '10.00',
         tally_item_name: item.tally_item_name || '',
-        tally_unit: item.tally_unit || '',
         remark: item.remark || '',
       });
+      setCustomUnitMode(!STORE_UNIT_OPTIONS.some(opt => opt.value === normalizedUnit));
       setImagePreview(item.image || null);
       setImageFile(null);
       // Auto-sync rates if they are currently equal
@@ -62,16 +64,16 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
         item_code: `IT${Math.floor(100 + Math.random() * 900)}`,
         item_name: '',
         category: categoryList && categoryList.length > 0 ? categoryList[0].id : '',
-        unit: 'pcs',
+        unit: 'No.',
         base_rate: '0.00',
         current_rate: '0.00',
         weight: '',
         default_status: 'charge',
         reorder_level: '10.00',
         tally_item_name: '',
-        tally_unit: '',
         remark: '',
       });
+      setCustomUnitMode(false);
       setImageFile(null);
       setImagePreview(null);
       setSyncRates(true);
@@ -539,9 +541,20 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
                 </label>
                 <select
                   name="unit"
-                  value={formData.unit}
-                  onChange={handleChange}
-                  required
+                  value={customUnitMode ? '__custom__' : formData.unit}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '__custom__') {
+                      setCustomUnitMode(true);
+                      if (STORE_UNIT_OPTIONS.some(opt => opt.value === formData.unit)) {
+                        setFormData(prev => ({ ...prev, unit: '' }));
+                      }
+                    } else {
+                      setCustomUnitMode(false);
+                      handleChange(e);
+                    }
+                  }}
+                  required={!customUnitMode}
                   style={{
                     width: '100%',
                     padding: '0.65rem 0.85rem',
@@ -552,15 +565,30 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
                     boxSizing: 'border-box'
                   }}
                 >
-                  <option value="pcs">pcs (Pieces)</option>
-                  <option value="pkt">pkt (Packets)</option>
-                  <option value="box">box (Boxes)</option>
-                  <option value="ltr">ltr (Litres)</option>
-                  <option value="kg">kg (Kilograms)</option>
-                  <option value="roll">roll (Rolls)</option>
-                  <option value="meter">meter (Meters)</option>
-                  <option value="nos">nos (Numbers)</option>
+                  {STORE_UNIT_OPTIONS.map(opt => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                  <option value="__custom__">Other / Custom Unit...</option>
                 </select>
+                {customUnitMode && (
+                  <input
+                    type="text"
+                    name="unit"
+                    value={formData.unit}
+                    onChange={handleChange}
+                    placeholder="Enter Tally Unit (e.g. SqFt, Tin, Ctn)"
+                    required
+                    style={{
+                      width: '100%',
+                      marginTop: '6px',
+                      padding: '0.55rem 0.75rem',
+                      borderRadius: '8px',
+                      border: formErrors.unit ? '1.5px solid #dc2626' : '1px solid #93c5fd',
+                      fontSize: '0.88rem',
+                      boxSizing: 'border-box',
+                    }}
+                  />
+                )}
                 {formErrors.unit && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#dc2626', fontSize: '0.75rem', marginTop: '4px' }}>
                     <AlertCircle size={12} />
@@ -764,52 +792,29 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
               borderRadius: '10px',
               padding: '0.85rem 1rem',
             }}>
-              <div style={{ fontSize: '0.8rem', fontWeight: 800, color: '#1e3a8a', marginBottom: '0.6rem' }}>
-                TallyPrime Sync Mapping (Optional if same as ERP)
+              <div style={{ fontSize: '0.8rem', fontWeight: 800, color: '#1e3a8a', marginBottom: '0.5rem' }}>
+                TallyPrime Sync Mapping (Optional — Unit automatically syncs with Tally)
               </div>
-              <div className="simm-grid-2-eq">
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#1e3a8a', marginBottom: '4px' }}>
-                    Tally Stock Item Name
-                  </label>
-                  <input
-                    type="text"
-                    name="tally_item_name"
-                    value={formData.tally_item_name}
-                    onChange={handleChange}
-                    placeholder="Exact name in Tally (e.g. Bosch Gax Pad  6&quot;)"
-                    style={{
-                      width: '100%',
-                      padding: '0.55rem 0.75rem',
-                      borderRadius: '8px',
-                      border: '1px solid #93c5fd',
-                      backgroundColor: '#ffffff',
-                      fontSize: '0.85rem',
-                      boxSizing: 'border-box',
-                    }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#1e3a8a', marginBottom: '4px' }}>
-                    Tally Unit (UOM)
-                  </label>
-                  <input
-                    type="text"
-                    name="tally_unit"
-                    value={formData.tally_unit}
-                    onChange={handleChange}
-                    placeholder="e.g. No., Mtr, Kg., Ltr., Bundle"
-                    style={{
-                      width: '100%',
-                      padding: '0.55rem 0.75rem',
-                      borderRadius: '8px',
-                      border: '1px solid #93c5fd',
-                      backgroundColor: '#ffffff',
-                      fontSize: '0.85rem',
-                      boxSizing: 'border-box',
-                    }}
-                  />
-                </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#1e3a8a', marginBottom: '4px' }}>
+                  Tally Stock Item Name (if different from ERP Item Name)
+                </label>
+                <input
+                  type="text"
+                  name="tally_item_name"
+                  value={formData.tally_item_name}
+                  onChange={handleChange}
+                  placeholder="Exact name in Tally (e.g. Bosch Gax Pad  6&quot;)"
+                  style={{
+                    width: '100%',
+                    padding: '0.55rem 0.75rem',
+                    borderRadius: '8px',
+                    border: '1px solid #93c5fd',
+                    backgroundColor: '#ffffff',
+                    fontSize: '0.85rem',
+                    boxSizing: 'border-box',
+                  }}
+                />
               </div>
             </div>
 

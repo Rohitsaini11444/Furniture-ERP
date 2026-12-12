@@ -114,6 +114,9 @@ function getCrumbsForPath(pathname, isAdmin = false) {
   if (pathname === '/store-management') {
     return [{ label: 'Store Management Hub' }];
   }
+  if (pathname === '/tally-portal') {
+    return [{ label: 'Tally Operator Portal' }];
+  }
 
   // Buyer Masters & Buyers
   if (pathname === '/buyer-masters') {
@@ -210,6 +213,9 @@ function getCrumbsForPath(pathname, isAdmin = false) {
       { label: 'Store Management Hub', path: '/store-management' },
       { label: 'Edit Store Item Master' }
     ];
+  }
+  if (pathname === '/tally-portal') {
+    return [{ label: 'Tally Operator Portal', path: '/tally-portal' }];
   }
 
   // Admin & Tools

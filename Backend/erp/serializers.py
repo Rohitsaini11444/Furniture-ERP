@@ -16,7 +16,7 @@ from .models import (
     UserSession, StockItem, ProductionJob, ProductionQCLog,
     GateInwardReceipt, SupplierDebitNote, SupplierTaxInvoice, SupplierTaxInvoiceItem, SupplierDebitNoteItem,
     StoreItemCategory, StoreItem, StoreItemRateHistory, ContractorPerson, StorePurchaseOrder, StorePurchaseOrderItem, StoreMaterialIn, StoreDailyIssue, StoreMaterialReturn, StoreItemStatus,
-    StoreRequisition, StoreStockAdjustment,
+    StoreRequisition, StoreStockAdjustment, StorePurchaseRequest, StorePurchaseRequestItem, StorePurchaseRequestItemStatus,
     Notification, AuditLog
 )
 
@@ -2887,17 +2887,35 @@ class StoreItemSerializer(serializers.ModelSerializer):
 
     def to_internal_value(self, data):
         if isinstance(data, dict):
+            from .tally_sync import canonicalize_store_unit
             data = data.copy()
             for field in ['base_rate', 'current_rate', 'weight', 'reorder_level', 'category', 'tally_unit']:
                 if data.get(field) == '':
                     data[field] = None
-            if data.get('tally_item_name') is not None and not str(data.get('tally_item_name')).strip():
-                data['tally_item_name'] = None
-            if data.get('base_rate') is None:
+            for tally_field in ['tally_item_name', 'tally_unit']:
+                if data.get(tally_field) is not None:
+                    stripped = str(data.get(tally_field)).strip()
+                    data[tally_field] = stripped or None
+            if 'unit' in data and isinstance(data.get('unit'), str):
+                data['unit'] = data['unit'].strip()
+
+            # Unify StoreItem.unit and StoreItem.tally_unit into one canonical UOM
+            if 'tally_unit' in data and data.get('tally_unit'):
+                t_unit = data['tally_unit']
+                if 'unit' not in data or not data.get('unit') or str(data.get('unit')).lower() in (
+                    'pcs', 'pc', 'piece', 'pieces', 'meter', 'meters'
+                ):
+                    data['unit'] = t_unit[:30]
+            elif 'unit' in data and data.get('unit'):
+                canonical_unit = canonicalize_store_unit(data['unit']) or 'No.'
+                data['unit'] = canonical_unit[:30]
+                data['tally_unit'] = canonical_unit
+
+            if (not self.partial or 'base_rate' in data) and data.get('base_rate') is None:
                 data['base_rate'] = '0.00'
-            if data.get('current_rate') is None:
+            if (not self.partial or 'current_rate' in data) and data.get('current_rate') is None:
                 data['current_rate'] = data.get('base_rate', '0.00')
-            if data.get('reorder_level') is None:
+            if (not self.partial or 'reorder_level' in data) and data.get('reorder_level') is None:
                 data['reorder_level'] = '10.00'
             if isinstance(data.get('item_code'), str):
                 data['item_code'] = data['item_code'].strip()
@@ -2967,10 +2985,101 @@ class StorePurchaseOrderSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 
+class StorePurchaseRequestItemSerializer(serializers.ModelSerializer):
+    item_code = serializers.CharField(source='item.item_code', read_only=True)
+    item_name = serializers.CharField(source='item.item_name', read_only=True)
+    item_unit = serializers.CharField(source='item.unit', read_only=True)
+    item_tally_name = serializers.CharField(source='item.tally_item_name', read_only=True)
+    item_tally_unit = serializers.CharField(source='item.tally_unit', read_only=True)
+    item_current_rate = serializers.DecimalField(source='item.current_rate', max_digits=12, decimal_places=2, read_only=True)
+    supplier_name = serializers.CharField(source='supplier.name', read_only=True)
+    supplier_short_code = serializers.CharField(source='supplier.tally_short_code', read_only=True)
+    supplier_tally_ledger = serializers.CharField(source='supplier.tally_ledger_name', read_only=True)
+    po_issued_by_name = serializers.SerializerMethodField()
+    received_qty = serializers.SerializerMethodField()
+    target_qty = serializers.SerializerMethodField()
+    remaining_qty = serializers.SerializerMethodField()
+
+    class Meta:
+        model = StorePurchaseRequestItem
+        fields = '__all__'
+
+    def get_po_issued_by_name(self, obj):
+        if obj.po_issued_by:
+            return obj.po_issued_by.get_full_name() or obj.po_issued_by.username
+        return ""
+
+    def get_received_qty(self, obj):
+        return round(float(obj.received_qty or 0), 3)
+
+    def get_target_qty(self, obj):
+        return round(float(obj.target_qty or 0), 3)
+
+    def get_remaining_qty(self, obj):
+        return round(float(obj.remaining_qty or 0), 3)
+
+
+class StorePurchaseRequestOpenPOSerializer(StorePurchaseRequestItemSerializer):
+    """Issued Tally PO lines enriched with request & factory unit metadata for Material In auto-fill."""
+    request_no = serializers.CharField(source='request.request_no', read_only=True)
+    urgency = serializers.CharField(source='request.urgency', read_only=True)
+    request_remarks = serializers.CharField(source='request.remarks', read_only=True)
+    production_unit = serializers.UUIDField(source='request.production_unit_id', read_only=True)
+    production_unit_name = serializers.CharField(source='request.production_unit.name', read_only=True)
+    unit_tally_godown = serializers.CharField(source='request.production_unit.tally_godown_name', read_only=True)
+    requested_by_name = serializers.SerializerMethodField()
+    requested_at = serializers.DateTimeField(source='request.created_at', read_only=True)
+
+    def get_requested_by_name(self, obj):
+        u = obj.request.requested_by if obj.request_id else None
+        return (u.get_full_name() or u.username) if u else ""
+
+
+class StorePurchaseRequestSerializer(serializers.ModelSerializer):
+    items = StorePurchaseRequestItemSerializer(many=True, read_only=True)
+    requested_by_name = serializers.SerializerMethodField()
+    rejected_by_name = serializers.SerializerMethodField()
+    production_unit_name = serializers.CharField(source='production_unit.name', read_only=True)
+    unit_tally_godown = serializers.CharField(source='production_unit.tally_godown_name', read_only=True)
+    item_summary = serializers.SerializerMethodField()
+
+    class Meta:
+        model = StorePurchaseRequest
+        fields = '__all__'
+        read_only_fields = ['id', 'request_no', 'requested_by', 'created_at', 'updated_at']
+
+    def get_requested_by_name(self, obj):
+        if obj.requested_by:
+            return obj.requested_by.get_full_name() or obj.requested_by.username
+        return ""
+
+    def get_rejected_by_name(self, obj):
+        if obj.rejected_by:
+            return obj.rejected_by.get_full_name() or obj.rejected_by.username
+        return ""
+
+    def get_item_summary(self, obj):
+        items = list(obj.items.all())
+        counts = {
+            'total_items': len(items),
+            'pending': 0,
+            'po_issued': 0,
+            'partial_received': 0,
+            'received': 0,
+            'rejected': 0,
+        }
+        for it in items:
+            if it.line_status in counts:
+                counts[it.line_status] += 1
+        return counts
+
+
 class StoreMaterialInSerializer(serializers.ModelSerializer):
     supplier_name = serializers.SerializerMethodField()
     supplier_short_code = serializers.CharField(source='supplier.tally_short_code', read_only=True)
     supplier_tally_ledger = serializers.CharField(source='supplier.tally_ledger_name', read_only=True)
+    purchase_request_no = serializers.CharField(source='purchase_request_item.request.request_no', read_only=True)
+    purchase_request_id = serializers.UUIDField(source='purchase_request_item.request_id', read_only=True)
     item_code = serializers.CharField(source='item.item_code', read_only=True)
     item_name = serializers.CharField(source='item.item_name', read_only=True)
     item_tally_name = serializers.CharField(source='item.tally_item_name', read_only=True)
@@ -3011,7 +3120,7 @@ class StoreMaterialInSerializer(serializers.ModelSerializer):
     def to_internal_value(self, data):
         if isinstance(data, dict):
             data = data.copy()
-            for key in ['po', 'production_unit', 'received_by', 'qty', 'bill_rate', 'bill_date', 'tally_po_due_date', 'tally_po_no', 'tally_company']:
+            for key in ['po', 'purchase_request_item', 'production_unit', 'received_by', 'qty', 'bill_rate', 'bill_date', 'tally_po_due_date', 'tally_po_no', 'tally_company']:
                 if data.get(key) == '':
                     data[key] = None
         return super().to_internal_value(data)

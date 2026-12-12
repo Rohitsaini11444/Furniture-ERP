@@ -4,11 +4,50 @@ import {
   FileCode, FileSpreadsheet, RefreshCw, Edit3, Save, Search, Check
 } from 'lucide-react';
 import api from '../api/axios';
+import { STORE_UNIT_OPTIONS } from '../utils/formatters';
 
 const TALLY_COMPANIES = ['PEPL (Str)', 'PE (Str)'];
+const TALLY_UNIT_SUGGESTIONS = STORE_UNIT_OPTIONS.map(o => o.value);
 
-export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
-  const [activeTab, setActiveTab] = useState('export'); // 'export' | 'masters'
+const buildPreviewVoucherNo = (shortCode, billNo) => {
+  const prefix = (shortCode || '').trim().toUpperCase();
+  const rawBill = String(billNo || '').trim();
+  if (!prefix || !rawBill) return '';
+  const upperBill = rawBill.toUpperCase();
+  if (upperBill.startsWith(`${prefix}-`) || upperBill.startsWith(`${prefix}/`)) {
+    return rawBill;
+  }
+  return `${prefix}-${rawBill}`;
+};
+
+const extractApiError = (err, fallback) => {
+  const data = err?.response?.data;
+  if (!data) return fallback;
+  if (typeof data === 'string') return data;
+  if (data.detail) return data.detail;
+  for (const key of ['tally_short_code', 'tally_ledger_name', 'tally_unit', 'tally_item_name']) {
+    if (data[key]) {
+      return Array.isArray(data[key]) ? data[key][0] : String(data[key]);
+    }
+  }
+  if (typeof data === 'object') {
+    const firstKey = Object.keys(data)[0];
+    if (firstKey) {
+      const val = data[firstKey];
+      return Array.isArray(val) ? val[0] : String(val);
+    }
+  }
+  return fallback;
+};
+
+export function StoreTallyWorkspace({ isOpen = true, onClose, onSynced, embedded = false, initialTab = 'export' }) {
+  const [activeTab, setActiveTab] = useState(initialTab || 'export'); // 'export' | 'masters'
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   // Export tab states
   const [companyFilter, setCompanyFilter] = useState('PEPL (Str)');
@@ -26,12 +65,21 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
 
   // Quick edit bill modal/drawer
   const [editingBill, setEditingBill] = useState(null);
-  const [editForm, setEditForm] = useState({ bill_date: '', tally_company: '', rowUpdates: {} });
+  const [editForm, setEditForm] = useState({
+    tally_short_code: '',
+    tally_ledger_name: '',
+    bill_date: '',
+    tally_company: '',
+    rowUpdates: {},
+    itemUpdates: {},
+  });
   const [savingBillEdit, setSavingBillEdit] = useState(false);
+  const [editModalError, setEditModalError] = useState('');
 
   // Master sync tab states
   const [mappingSummary, setMappingSummary] = useState(null);
   const [loadingMapping, setLoadingMapping] = useState(false);
+  const [mappingSearch, setMappingSearch] = useState('');
   const [masterFile, setMasterFile] = useState(null);
   const [autoSuggestCodes, setAutoSuggestCodes] = useState(true);
   const [importingMasters, setImportingMasters] = useState(false);
@@ -81,26 +129,38 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
     if (!isOpen) return;
     setLoadingMapping(true);
     try {
-      const res = await api.get('/store/tally/mapping-status/');
+      const res = await api.get('/store/tally/mapping-status/', {
+        params: { search: mappingSearch.trim() || undefined },
+      });
       setMappingSummary(res.data);
     } catch (err) {
       console.error('Failed to fetch Tally mapping summary:', err);
     } finally {
       setLoadingMapping(false);
     }
-  }, [isOpen]);
+  }, [isOpen, mappingSearch]);
 
   useEffect(() => {
     if (isOpen) {
       fetchBillsPreview();
+    }
+  }, [isOpen, fetchBillsPreview]);
+
+  useEffect(() => {
+    if (isOpen) {
       fetchMappingStatus();
+    }
+  }, [isOpen, fetchMappingStatus]);
+
+  useEffect(() => {
+    if (isOpen) {
       setExportSuccess('');
       setMasterResult(null);
       setMasterError('');
     }
-  }, [isOpen, fetchBillsPreview, fetchMappingStatus]);
+  }, [isOpen]);
 
-  if (!isOpen) return null;
+  if (!embedded && !isOpen) return null;
 
   const bills = billsData.bills || [];
   const canExportCurrentView = companyFilter === 'PEPL (Str)' || companyFilter === 'PE (Str)';
@@ -192,17 +252,32 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
 
   const openEditBill = (bill) => {
     const rowUpdates = {};
+    const itemUpdates = {};
     (bill.items || []).forEach(it => {
       rowUpdates[it.id] = {
         tally_po_no: it.tally_po_no || '',
         tally_po_due_date: it.tally_po_due_date || '',
       };
+      if (it.item_id && !itemUpdates[it.item_id]) {
+        itemUpdates[it.item_id] = {
+          tally_unit: it.raw_tally_unit !== undefined
+            ? it.raw_tally_unit
+            : (it.needs_unit_mapping ? '' : (it.tally_unit || '')),
+          tally_item_name: it.raw_tally_item_name !== undefined
+            ? it.raw_tally_item_name
+            : '',
+        };
+      }
     });
     setEditingBill(bill);
+    setEditModalError('');
     setEditForm({
+      tally_short_code: bill.tally_short_code || '',
+      tally_ledger_name: bill.raw_tally_ledger_name !== undefined ? bill.raw_tally_ledger_name : '',
       bill_date: bill.bill_date || bill.inward_date || '',
       tally_company: bill.resolved_company || '',
       rowUpdates,
+      itemUpdates,
     });
   };
 
@@ -210,23 +285,84 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
     e.preventDefault();
     if (!editingBill) return;
     setSavingBillEdit(true);
+    setEditModalError('');
     try {
-      await Promise.all(
-        (editingBill.items || []).map(it => {
-          const rUpd = editForm.rowUpdates[it.id] || {};
-          return api.patch(`/store/material-in/${it.id}/`, {
-            bill_date: editForm.bill_date || null,
-            tally_company: editForm.tally_company || null,
-            tally_po_no: (rUpd.tally_po_no || '').trim() || null,
-            tally_po_due_date: rUpd.tally_po_due_date || null,
-          });
-        })
-      );
+      // 1. Save Supplier Short Code / Tally Ledger Name if modified
+      const initShortCode = (editingBill.tally_short_code || '').trim().toUpperCase();
+      const nextShortCode = (editForm.tally_short_code || '').trim().toUpperCase();
+      const initLedgerName = (editingBill.raw_tally_ledger_name || '').trim();
+      const nextLedgerName = (editForm.tally_ledger_name || '').trim();
+      if (editingBill.supplier_id && (nextShortCode !== initShortCode || nextLedgerName !== initLedgerName)) {
+        await api.patch(`/suppliers/${editingBill.supplier_id}/`, {
+          tally_short_code: nextShortCode || null,
+          tally_ledger_name: nextLedgerName || null,
+        });
+      }
+
+      // 2. Save unique StoreItem Tally Unit / Stock Item Name mappings if modified
+      const seenItemIds = new Set();
+      const itemPatchTasks = [];
+      (editingBill.items || []).forEach(it => {
+        if (!it.item_id || seenItemIds.has(it.item_id)) return;
+        seenItemIds.add(it.item_id);
+        const upd = editForm.itemUpdates[it.item_id] || {};
+        const nextUnit = (upd.tally_unit || '').trim();
+        const nextItemName = (upd.tally_item_name || '').trim();
+        const initUnit = (it.raw_tally_unit || '').trim();
+        const initItemName = (it.raw_tally_item_name || '').trim();
+        if (nextUnit !== initUnit || nextItemName !== initItemName) {
+          itemPatchTasks.push(
+            api.patch(`/store/items/${it.item_id}/`, {
+              ...(nextUnit ? { unit: nextUnit.slice(0, 30) } : {}),
+              tally_unit: nextUnit || null,
+              tally_item_name: nextItemName || null,
+            })
+          );
+        }
+      });
+      if (itemPatchTasks.length > 0) {
+        await Promise.all(itemPatchTasks);
+      }
+
+      // 3. Save Material In bill/PO details only when bill-level or row-level fields changed
+      const initBillDate = editingBill.bill_date || editingBill.inward_date || '';
+      const initCompany = editingBill.resolved_company || '';
+      const billHeaderChanged =
+        (editForm.bill_date || '') !== initBillDate ||
+        (editForm.tally_company || '') !== initCompany;
+
+      const changedRows = (editingBill.items || []).filter(it => {
+        const rUpd = editForm.rowUpdates[it.id] || {};
+        const nextPo = (rUpd.tally_po_no || '').trim();
+        const nextDue = rUpd.tally_po_due_date || '';
+        return (
+          billHeaderChanged ||
+          nextPo !== (it.tally_po_no || '').trim() ||
+          nextDue !== (it.tally_po_due_date || '')
+        );
+      });
+      if (changedRows.length > 0) {
+        await Promise.all(
+          changedRows.map(it => {
+            const rUpd = editForm.rowUpdates[it.id] || {};
+            return api.patch(`/store/material-in/${it.id}/`, {
+              bill_date: editForm.bill_date || null,
+              tally_company: editForm.tally_company || null,
+              tally_po_no: (rUpd.tally_po_no || '').trim() || null,
+              tally_po_due_date: rUpd.tally_po_due_date || null,
+            });
+          })
+        );
+      }
+
       setEditingBill(null);
-      await fetchBillsPreview();
+      await Promise.all([fetchBillsPreview(), fetchMappingStatus()]);
       if (onSynced) onSynced();
     } catch (err) {
-      setExportError(err.response?.data?.detail || 'Failed to update bill Tally details.');
+      setEditModalError(extractApiError(err, 'Failed to update bill Tally details.'));
+      // Refresh preview in case an earlier step succeeded before a later step errored
+      fetchBillsPreview();
+      fetchMappingStatus();
     } finally {
       setSavingBillEdit(false);
     }
@@ -310,6 +446,7 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
     setMasterError('');
     try {
       await api.patch(`/store/items/${item.id}/`, {
+        ...(tallyUnit ? { unit: tallyUnit.slice(0, 30) } : {}),
         tally_item_name: tallyName || null,
         tally_unit: tallyUnit || null,
       });
@@ -346,33 +483,50 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
 
   return (
     <div
-      className="modal-overlay"
-      onClick={onClose}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        backgroundColor: 'rgba(15, 23, 42, 0.7)',
-        backdropFilter: 'blur(4px)',
-        zIndex: 1200,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '1rem',
-      }}
+      className={embedded ? '' : 'modal-overlay'}
+      onClick={embedded ? undefined : onClose}
+      style={
+        embedded
+          ? { width: '100%' }
+          : {
+              position: 'fixed',
+              inset: 0,
+              backgroundColor: 'rgba(15, 23, 42, 0.7)',
+              backdropFilter: 'blur(4px)',
+              zIndex: 1200,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '1rem',
+            }
+      }
     >
       <div
-        onClick={e => e.stopPropagation()}
-        style={{
-          width: '96vw',
-          maxWidth: '1260px',
-          maxHeight: '92vh',
-          backgroundColor: '#ffffff',
-          borderRadius: '16px',
-          boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.35)',
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
-        }}
+        onClick={embedded ? undefined : (e => e.stopPropagation())}
+        style={
+          embedded
+            ? {
+                width: '100%',
+                backgroundColor: '#ffffff',
+                borderRadius: '16px',
+                border: '1px solid #e2e8f0',
+                boxShadow: '0 8px 24px rgba(15, 23, 42, 0.05)',
+                display: 'flex',
+                flexDirection: 'column',
+                overflow: 'hidden',
+              }
+            : {
+                width: '96vw',
+                maxWidth: '1260px',
+                maxHeight: '92vh',
+                backgroundColor: '#ffffff',
+                borderRadius: '16px',
+                boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.35)',
+                display: 'flex',
+                flexDirection: 'column',
+                overflow: 'hidden',
+              }
+        }
       >
         {/* Header */}
         <div style={{
@@ -459,20 +613,22 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              style={{
-                backgroundColor: '#f1f5f9',
-                border: '1px solid #cbd5e1',
-                borderRadius: '8px',
-                padding: '0.45rem',
-                cursor: 'pointer',
-                color: '#475569',
-              }}
-            >
-              <X size={18} />
-            </button>
+            {!embedded && onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                style={{
+                  backgroundColor: '#f1f5f9',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '8px',
+                  padding: '0.45rem',
+                  cursor: 'pointer',
+                  color: '#475569',
+                }}
+              >
+                <X size={18} />
+              </button>
+            )}
           </div>
         </div>
 
@@ -810,13 +966,13 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
                               <button
                                 type="button"
                                 onClick={() => openEditBill(bill)}
-                                title="Edit PO No., Bill Date, or Tally Company"
+                                title="Fix Tally Short Code, Unit Mapping, PO No., Bill Date, or Company"
                                 style={{
                                   padding: '5px 9px',
                                   borderRadius: '7px',
-                                  border: '1px solid #cbd5e1',
-                                  backgroundColor: '#ffffff',
-                                  color: '#0f172a',
+                                  border: bill.is_valid ? '1px solid #cbd5e1' : '1px solid #fca5a5',
+                                  backgroundColor: bill.is_valid ? '#ffffff' : '#fef2f2',
+                                  color: bill.is_valid ? '#0f172a' : '#b91c1c',
                                   fontSize: '0.75rem',
                                   fontWeight: 700,
                                   cursor: 'pointer',
@@ -825,7 +981,7 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
                                   gap: '4px',
                                 }}
                               >
-                                <Edit3 size={13} /> Fix
+                                <Edit3 size={13} /> {bill.is_valid ? 'Edit' : 'Fix'}
                               </button>
                             </td>
                           </tr>
@@ -954,6 +1110,59 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
                 )}
               </div>
 
+              {/* Quick Inline Fixers Search */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
+                <div style={{ position: 'relative', flex: '1 1 280px', maxWidth: '420px' }}>
+                  <Search size={14} color="#94a3b8" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                  <input
+                    type="text"
+                    value={mappingSearch}
+                    onChange={e => setMappingSearch(e.target.value)}
+                    placeholder="Search unmapped suppliers, items, units..."
+                    style={{
+                      width: '100%',
+                      padding: '0.45rem 2rem 0.45rem 30px',
+                      borderRadius: '8px',
+                      border: '1px solid #cbd5e1',
+                      fontSize: '0.82rem',
+                      boxSizing: 'border-box',
+                    }}
+                  />
+                  {mappingSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setMappingSearch('')}
+                      title="Clear search"
+                      style={{
+                        position: 'absolute',
+                        right: '8px',
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        background: 'none',
+                        border: 'none',
+                        cursor: 'pointer',
+                        color: '#64748b',
+                        padding: 0,
+                        display: 'flex',
+                      }}
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+                {mappingSummary && mappingSummary.items_unmapped_count > (mappingSummary.unmapped_items?.length || 0) && (
+                  <span style={{ fontSize: '0.76rem', color: '#64748b' }}>
+                    Showing {mappingSummary.unmapped_items?.length || 0} of {mappingSummary.items_unmapped_count} unmapped items — use search to filter.
+                  </span>
+                )}
+              </div>
+
+              <datalist id="tally-unit-suggestions">
+                {TALLY_UNIT_SUGGESTIONS.map(u => (
+                  <option key={u} value={u} />
+                ))}
+              </datalist>
+
               {/* Quick Inline Fixers */}
               {loadingMapping ? (
                 <div style={{ textAlign: 'center', padding: '1.5rem', color: '#64748b' }}>Loading mapping checklist...</div>
@@ -1074,7 +1283,7 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
                           <tr>
                             <th style={{ padding: '0.55rem 0.75rem', textAlign: 'left' }}>ERP Item</th>
                             <th style={{ padding: '0.55rem 0.75rem', textAlign: 'left' }}>Tally Stock Item Name</th>
-                            <th style={{ padding: '0.55rem 0.75rem', textAlign: 'left', width: '140px' }}>Tally Unit (No., Mtr)</th>
+                            <th style={{ padding: '0.55rem 0.75rem', textAlign: 'left', width: '140px' }}>Unit (No., Mtr)</th>
                             <th style={{ padding: '0.55rem 0.75rem', width: '90px' }}>Save</th>
                           </tr>
                         </thead>
@@ -1099,6 +1308,7 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
                                 <td style={{ padding: '0.5rem 0.75rem' }}>
                                   <input
                                     type="text"
+                                    list="tally-unit-suggestions"
                                     value={q.tally_unit ?? it.tally_unit}
                                     placeholder="e.g. No., Mtr"
                                     onChange={e => setQuickEdits(prev => ({ ...prev, [key]: { ...prev[key], tally_unit: e.target.value } }))}
@@ -1123,6 +1333,16 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
                     </div>
                   )}
 
+                  {mappingSearch.trim() &&
+                    (mappingSummary.unmapped_suppliers?.length || 0) === 0 &&
+                    (mappingSummary.unmapped_items?.length || 0) === 0 &&
+                    (mappingSummary.unmapped_units?.length || 0) === 0 &&
+                    (mappingSummary.suppliers_unmapped_count + mappingSummary.items_unmapped_count + mappingSummary.units_unmapped_count > 0) && (
+                      <div style={{ padding: '1.25rem', textAlign: 'center', color: '#64748b', backgroundColor: '#f8fafc', borderRadius: '12px', border: '1px solid #e2e8f0', fontSize: '0.84rem' }}>
+                        No unmapped records match &ldquo;{mappingSearch}&rdquo;.
+                      </div>
+                    )}
+
                   {mappingSummary.suppliers_unmapped_count === 0 &&
                     mappingSummary.items_unmapped_count === 0 &&
                     mappingSummary.units_unmapped_count === 0 && (
@@ -1139,159 +1359,337 @@ export default function StoreTallyExportModal({ isOpen, onClose, onSynced }) {
       </div>
 
       {/* Inline Quick-Fix Bill Sub-Modal */}
-      {editingBill && (
-        <div
-          onClick={() => setEditingBill(null)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.5)',
-            zIndex: 1300,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '1rem',
-          }}
-        >
-          <form
-            onClick={e => e.stopPropagation()}
-            onSubmit={handleSaveBillEdit}
+      {editingBill && (() => {
+        const previewVch = buildPreviewVoucherNo(editForm.tally_short_code, editingBill.bill_no);
+        const missingShortCode = !(editForm.tally_short_code || '').trim();
+        return (
+          <div
+            onClick={() => setEditingBill(null)}
             style={{
-              width: '100%',
-              maxWidth: '640px',
-              backgroundColor: '#ffffff',
-              borderRadius: '14px',
-              padding: '1.25rem',
-              boxShadow: '0 20px 40px rgba(0,0,0,0.3)',
+              position: 'fixed',
+              inset: 0,
+              backgroundColor: 'rgba(15, 23, 42, 0.5)',
+              zIndex: 1300,
               display: 'flex',
-              flexDirection: 'column',
-              gap: '1rem',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '1rem',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.6rem' }}>
-              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800 }}>
-                Edit Tally Details — Bill #{editingBill.bill_no} ({editingBill.supplier_name})
-              </h3>
-              <button type="button" onClick={() => setEditingBill(null)} style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
-                <X size={18} />
-              </button>
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '4px' }}>
-                  Supplier Bill Date (&lt;REFERENCEDATE&gt;)
-                </label>
-                <input
-                  type="date"
-                  value={editForm.bill_date}
-                  onChange={e => setEditForm(prev => ({ ...prev, bill_date: e.target.value }))}
-                  style={{ width: '100%', padding: '0.5rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
-                />
+            <form
+              onClick={e => e.stopPropagation()}
+              onSubmit={handleSaveBillEdit}
+              style={{
+                width: '100%',
+                maxWidth: '860px',
+                maxHeight: '90vh',
+                overflowY: 'auto',
+                backgroundColor: '#ffffff',
+                borderRadius: '14px',
+                padding: '1.25rem',
+                boxShadow: '0 20px 40px rgba(0,0,0,0.3)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.95rem',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.6rem' }}>
+                <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800 }}>
+                  Edit Tally Details — Bill #{editingBill.bill_no} ({editingBill.supplier_name})
+                </h3>
+                <button type="button" onClick={() => setEditingBill(null)} style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
+                  <X size={18} />
+                </button>
               </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '4px' }}>
-                  Tally Company (Auto from PO if entered)
-                </label>
-                <select
-                  value={editForm.tally_company}
-                  onChange={e => setEditForm(prev => ({ ...prev, tally_company: e.target.value }))}
-                  style={{ width: '100%', padding: '0.5rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
-                >
-                  <option value="">Auto from PO</option>
-                  {TALLY_COMPANIES.map(c => (
-                    <option key={c} value={c}>{c}</option>
+              {(editingBill.errors?.length > 0) && (
+                <div style={{
+                  padding: '0.65rem 0.85rem',
+                  borderRadius: '10px',
+                  backgroundColor: '#fef2f2',
+                  border: '1px solid #fecaca',
+                  color: '#991b1b',
+                  fontSize: '0.77rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '2px',
+                }}>
+                  <div style={{ fontWeight: 800, marginBottom: '2px' }}>Validation Issues on Bill #{editingBill.bill_no}:</div>
+                  {editingBill.errors.map((errMsg, idx) => (
+                    <div key={idx}>✕ {errMsg}</div>
                   ))}
-                </select>
-              </div>
-            </div>
+                </div>
+              )}
 
-            <div style={{ maxHeight: '260px', overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: '10px' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
-                <thead style={{ backgroundColor: '#f8fafc' }}>
-                  <tr>
-                    <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left' }}>Item</th>
-                    <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left' }}>Tally PO No. (ORDERNO)</th>
-                    <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left' }}>PO Due Date (Opt)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(editingBill.items || []).map(it => {
-                    const rowUpd = editForm.rowUpdates[it.id] || { tally_po_no: '', tally_po_due_date: '' };
-                    return (
-                      <tr key={it.id} style={{ borderTop: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '0.5rem 0.65rem', fontWeight: 600 }}>{it.item_name}</td>
-                        <td style={{ padding: '0.5rem 0.65rem' }}>
-                          <input
-                            type="text"
-                            value={rowUpd.tally_po_no}
-                            placeholder="e.g. MPO/26-27/PEPL-02082"
-                            onChange={e =>
-                              setEditForm(prev => ({
-                                ...prev,
-                                rowUpdates: {
-                                  ...prev.rowUpdates,
-                                  [it.id]: { ...rowUpd, tally_po_no: e.target.value },
-                                },
-                              }))
-                            }
-                            style={{ width: '100%', padding: '0.38rem 0.5rem', borderRadius: '6px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
-                          />
-                        </td>
-                        <td style={{ padding: '0.5rem 0.65rem' }}>
-                          <input
-                            type="date"
-                            value={rowUpd.tally_po_due_date}
-                            onChange={e =>
-                              setEditForm(prev => ({
-                                ...prev,
-                                rowUpdates: {
-                                  ...prev.rowUpdates,
-                                  [it.id]: { ...rowUpd, tally_po_due_date: e.target.value },
-                                },
-                              }))
-                            }
-                            style={{ width: '100%', padding: '0.38rem 0.5rem', borderRadius: '6px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
-                          />
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem' }}>
-              <button
-                type="button"
-                onClick={() => setEditingBill(null)}
-                style={{ padding: '0.5rem 1rem', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', cursor: 'pointer' }}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingBillEdit}
-                style={{
-                  padding: '0.5rem 1.1rem',
-                  borderRadius: '8px',
-                  border: 'none',
-                  backgroundColor: '#1e3a8a',
-                  color: '#ffffff',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
+              {editModalError && (
+                <div style={{
+                  padding: '0.65rem 0.85rem',
+                  borderRadius: '10px',
+                  backgroundColor: '#fef2f2',
+                  border: '1px solid #f87171',
+                  color: '#991b1b',
+                  fontSize: '0.8rem',
+                  fontWeight: 600,
+                  display: 'flex',
                   alignItems: 'center',
-                  gap: '5px',
-                }}
-              >
-                <Save size={15} /> {savingBillEdit ? 'Saving...' : 'Save Changes'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+                  gap: '6px',
+                }}>
+                  <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                  <span>{editModalError}</span>
+                </div>
+              )}
+
+              {/* Supplier Short Code & Tally Ledger Mapping */}
+              <div style={{
+                padding: '0.8rem 0.95rem',
+                borderRadius: '10px',
+                border: missingShortCode ? '1.5px solid #fca5a5' : '1px solid #bfdbfe',
+                backgroundColor: missingShortCode ? '#fff5f5' : '#eff6ff',
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: '0.85rem',
+              }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: missingShortCode ? '#991b1b' : '#1e3a8a', marginBottom: '4px' }}>
+                    Supplier Tally Short Code (&lt;VOUCHERNUMBER&gt; Prefix)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={20}
+                    value={editForm.tally_short_code}
+                    placeholder="e.g. VP, MS, IAL"
+                    onChange={e => setEditForm(prev => ({ ...prev, tally_short_code: e.target.value.toUpperCase() }))}
+                    style={{
+                      width: '100%',
+                      padding: '0.48rem 0.65rem',
+                      borderRadius: '8px',
+                      border: missingShortCode ? '1.5px solid #ef4444' : '1px solid #93c5fd',
+                      backgroundColor: '#ffffff',
+                      fontWeight: 800,
+                      textTransform: 'uppercase',
+                      boxSizing: 'border-box',
+                    }}
+                  />
+                  <div style={{ fontSize: '0.73rem', marginTop: '4px', color: previewVch ? '#1d4ed8' : '#dc2626', fontWeight: 700 }}>
+                    {previewVch
+                      ? `Tally Voucher No.: ${previewVch}`
+                      : 'Required to generate unique Voucher No. (currently Missing Short Code)'}
+                  </div>
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#1e3a8a', marginBottom: '4px' }}>
+                    Tally Party Ledger Name (Exact)
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.tally_ledger_name}
+                    placeholder={`Defaults to '${editingBill.supplier_name}'`}
+                    onChange={e => setEditForm(prev => ({ ...prev, tally_ledger_name: e.target.value }))}
+                    style={{
+                      width: '100%',
+                      padding: '0.48rem 0.65rem',
+                      borderRadius: '8px',
+                      border: '1px solid #93c5fd',
+                      backgroundColor: '#ffffff',
+                      boxSizing: 'border-box',
+                    }}
+                  />
+                  <div style={{ fontSize: '0.72rem', marginTop: '4px', color: '#475569' }}>
+                    Leave blank if Tally ledger matches &ldquo;{editingBill.supplier_name}&rdquo;.
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '4px' }}>
+                    Supplier Bill Date (&lt;REFERENCEDATE&gt;)
+                  </label>
+                  <input
+                    type="date"
+                    value={editForm.bill_date}
+                    onChange={e => setEditForm(prev => ({ ...prev, bill_date: e.target.value }))}
+                    style={{ width: '100%', padding: '0.5rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '4px' }}>
+                    Tally Company (Auto from PO if entered)
+                  </label>
+                  <select
+                    value={editForm.tally_company}
+                    onChange={e => setEditForm(prev => ({ ...prev, tally_company: e.target.value }))}
+                    style={{ width: '100%', padding: '0.5rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
+                  >
+                    <option value="">Auto from PO</option>
+                    {TALLY_COMPANIES.map(c => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <datalist id="tally-unit-suggestions">
+                {TALLY_UNIT_SUGGESTIONS.map(u => (
+                  <option key={u} value={u} />
+                ))}
+              </datalist>
+
+              <div style={{ maxHeight: '280px', overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: '10px' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                  <thead style={{ backgroundColor: '#f8fafc' }}>
+                    <tr>
+                      <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left' }}>Item &amp; Tally Stock Name</th>
+                      <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left', width: '140px' }}>Unit (UOM)</th>
+                      <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left', width: '175px' }}>Tally PO No. (ORDERNO)</th>
+                      <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left', width: '145px' }}>PO Due Date (Opt)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(editingBill.items || []).map(it => {
+                      const rowUpd = editForm.rowUpdates[it.id] || { tally_po_no: '', tally_po_due_date: '' };
+                      const itemUpd = editForm.itemUpdates[it.item_id] || { tally_unit: '', tally_item_name: '' };
+                      const unitMissing = Boolean(it.needs_unit_mapping && !(itemUpd.tally_unit || '').trim());
+                      return (
+                        <tr key={it.id} style={{ borderTop: '1px solid #f1f5f9', verticalAlign: 'top' }}>
+                          <td style={{ padding: '0.5rem 0.65rem' }}>
+                            <div style={{ fontWeight: 700, color: '#0f172a' }}>{it.item_name}</div>
+                            <div style={{ fontSize: '0.71rem', color: '#64748b', marginBottom: '4px' }}>
+                              {it.item_code ? `${it.item_code} • ` : ''}ERP unit: <strong>{it.unit}</strong>
+                              {it.tally_godown_name ? ` • Godown: ${it.tally_godown_name}` : ''}
+                            </div>
+                            <input
+                              type="text"
+                              value={itemUpd.tally_item_name}
+                              placeholder={`Tally Stock Name (defaults to '${it.item_name}')`}
+                              onChange={e =>
+                                setEditForm(prev => ({
+                                  ...prev,
+                                  itemUpdates: {
+                                    ...prev.itemUpdates,
+                                    [it.item_id]: { ...itemUpd, tally_item_name: e.target.value },
+                                  },
+                                }))
+                              }
+                              style={{
+                                width: '100%',
+                                padding: '0.32rem 0.5rem',
+                                borderRadius: '6px',
+                                border: '1px solid #cbd5e1',
+                                fontSize: '0.75rem',
+                                boxSizing: 'border-box',
+                              }}
+                            />
+                          </td>
+                          <td style={{ padding: '0.5rem 0.65rem' }}>
+                            <input
+                              type="text"
+                              list="tally-unit-suggestions"
+                              value={itemUpd.tally_unit}
+                              placeholder="e.g. No., Mtr, Kg."
+                              onChange={e =>
+                                setEditForm(prev => ({
+                                  ...prev,
+                                  itemUpdates: {
+                                    ...prev.itemUpdates,
+                                    [it.item_id]: { ...itemUpd, tally_unit: e.target.value },
+                                  },
+                                }))
+                              }
+                              style={{
+                                width: '100%',
+                                padding: '0.38rem 0.5rem',
+                                borderRadius: '6px',
+                                border: unitMissing ? '1.5px solid #ef4444' : '1px solid #cbd5e1',
+                                backgroundColor: unitMissing ? '#fff5f5' : '#ffffff',
+                                fontWeight: 600,
+                                boxSizing: 'border-box',
+                              }}
+                            />
+                            {unitMissing && (
+                              <div style={{ fontSize: '0.69rem', color: '#dc2626', fontWeight: 700, marginTop: '3px' }}>
+                                ERP &lsquo;{it.unit}&rsquo; needs Tally unit
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ padding: '0.5rem 0.65rem' }}>
+                            <input
+                              type="text"
+                              value={rowUpd.tally_po_no}
+                              placeholder="e.g. MPO/26-27/PEPL-02082"
+                              onChange={e =>
+                                setEditForm(prev => ({
+                                  ...prev,
+                                  rowUpdates: {
+                                    ...prev.rowUpdates,
+                                    [it.id]: { ...rowUpd, tally_po_no: e.target.value },
+                                  },
+                                }))
+                              }
+                              style={{ width: '100%', padding: '0.38rem 0.5rem', borderRadius: '6px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
+                            />
+                          </td>
+                          <td style={{ padding: '0.5rem 0.65rem' }}>
+                            <input
+                              type="date"
+                              value={rowUpd.tally_po_due_date}
+                              onChange={e =>
+                                setEditForm(prev => ({
+                                  ...prev,
+                                  rowUpdates: {
+                                    ...prev.rowUpdates,
+                                    [it.id]: { ...rowUpd, tally_po_due_date: e.target.value },
+                                  },
+                                }))
+                              }
+                              style={{ width: '100%', padding: '0.38rem 0.5rem', borderRadius: '6px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem' }}>
+                <button
+                  type="button"
+                  onClick={() => setEditingBill(null)}
+                  style={{ padding: '0.5rem 1rem', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', cursor: 'pointer' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingBillEdit}
+                  style={{
+                    padding: '0.5rem 1.1rem',
+                    borderRadius: '8px',
+                    border: 'none',
+                    backgroundColor: '#1e3a8a',
+                    color: '#ffffff',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                  }}
+                >
+                  <Save size={15} /> {savingBillEdit ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
     </div>
   );
+}
+
+export default function StoreTallyExportModal(props) {
+  if (!props.isOpen) return null;
+  return <StoreTallyWorkspace {...props} embedded={false} />;
 }

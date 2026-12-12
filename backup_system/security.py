@@ -8,7 +8,9 @@ import os
 import secrets
 import subprocess
 from pathlib import Path
-from .config import CREDENTIALS_DIR, CREDENTIALS_FILE, EMERGENCY_KEY_FILE
+from .config import CREDENTIALS_DIR, CREDENTIALS_FILE, EMERGENCY_KEY_FILE, AUTHORIZED_DB, AUTHORIZED_USER
+
+NO_WINDOW_FLAG = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 class DATA_BLOB(ctypes.Structure):
     _fields_ = [('cbData', wintypes.DWORD), ('pbData', ctypes.POINTER(ctypes.c_char))]
@@ -54,7 +56,7 @@ def set_strict_acls(target_path: Path):
         username = os.environ.get("USERNAME", "User")
         subprocess.run(
             ["icacls", str(target_path), "/inheritance:r", "/grant:r", f"{username}:(R,W)"],
-            capture_output=True, check=True
+            capture_output=True, check=True, creationflags=NO_WINDOW_FLAG
         )
     except Exception as e:
         print(f"Warning: Failed to set strict ACLs on {target_path}: {e}")
@@ -75,8 +77,8 @@ def init_security(db_password: str = "Postgres@123", force_regenerate: bool = Fa
     creds = {
         "restic_key": restic_passphrase,
         "db_password": db_password,
-        "authorized_user": "erp_trial_user",
-        "authorized_db": "erp_furniture_trial"
+        "authorized_user": AUTHORIZED_USER,
+        "authorized_db": AUTHORIZED_DB
     }
 
     raw_json = json.dumps(creds).encode("utf-8")
@@ -105,8 +107,8 @@ RESTIC REPOSITORY ENCRYPTION KEY:
 {restic_passphrase}
 --------------------------------------------------------------------------------
 
-Target Database: erp_furniture_trial
-Database Role:   erp_trial_user
+Target Database: {AUTHORIZED_DB}
+Database Role:   {AUTHORIZED_USER}
 
 STORAGE & HANDLING INSTRUCTIONS:
 1. Print a physical copy of this document.

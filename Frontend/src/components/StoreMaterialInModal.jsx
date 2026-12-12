@@ -17,7 +17,7 @@ export default function StoreMaterialInModal({ isOpen, onClose, items, suppliers
     supplier: '',
     item: '',
     qty: '',
-    unit: 'pcs',
+    unit: 'No.',
     bill_rate: '',
     total_amount: '',
     production_unit: '',
@@ -45,7 +45,7 @@ export default function StoreMaterialInModal({ isOpen, onClose, items, suppliers
           supplier: suppliers && suppliers.length > 0 ? suppliers[0].id : '',
           item: items && items.length > 0 ? items[0].id : '',
           qty: '',
-          unit: items && items.length > 0 ? items[0].unit : 'pcs',
+          unit: items && items.length > 0 ? (items[0].tally_unit || items[0].unit || 'No.') : 'No.',
           bill_rate: items && items.length > 0 ? (items[0].current_rate || items[0].base_rate) : '',
           total_amount: '',
           production_unit: units && units.length > 0 ? units[0].id : '',
@@ -74,7 +74,7 @@ export default function StoreMaterialInModal({ isOpen, onClose, items, suppliers
       setFormData(prev => ({
         ...prev,
         item: selectedItem.id,
-        unit: selectedItem.unit,
+        unit: selectedItem.tally_unit || selectedItem.unit || 'No.',
         bill_rate: selectedItem.current_rate || selectedItem.base_rate || '',
         total_amount: prev.qty ? (parseFloat(prev.qty) * parseFloat(selectedItem.current_rate || selectedItem.base_rate || 0)).toFixed(2) : ''
       }));
