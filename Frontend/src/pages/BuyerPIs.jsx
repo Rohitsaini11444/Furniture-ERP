@@ -12,6 +12,7 @@ import { useLastVisitedItem } from '../hooks/useLastVisitedItem';
 import useUnsavedChanges from '../hooks/useUnsavedChanges';
 import UnsavedChangesModal from '../components/UnsavedChangesModal';
 import { useDrafts } from '../context/DraftsContext';
+import { ALLOCATION_STATUS_STYLES, getPiAllocationState } from '../utils/formatters';
 
 
 
@@ -2641,24 +2642,30 @@ function BuyerPIs() {
                           )}
                         </div>
 
-                        {/* Chip 3: Unassigned Status Pill */}
-                        <div style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '0.35rem',
-                          backgroundColor: pRem <= 0 ? '#f0fdf4' : '#f0f9ff',
-                          border: pRem <= 0 ? '1px solid #bbf7d0' : '1px solid #bae6fd',
-                          borderRadius: '7px',
-                          padding: '0.28rem 0.65rem',
-                          fontSize: '0.78rem'
-                        }}>
-                          <span style={{ color: pRem <= 0 ? '#166534' : '#0369a1', fontWeight: 600 }}>
-                            {pRem <= 0 ? 'Status:' : 'Unassigned:'}
-                          </span>
-                          <strong style={{ color: pRem <= 0 ? '#15803d' : '#0284c7', fontWeight: 800 }}>
-                            {pRem <= 0 ? '🔒 Fully Allocated' : `${pRem} pcs`}
-                          </strong>
-                        </div>
+                        {/* Chip 3: Unassigned / Fully Allocated Status Pill */}
+                        {(() => {
+                          const isFullyAllocated = pRem <= 0 && (pUnits > 0 || pAlloc > 0);
+                          const chipStyle = isFullyAllocated ? ALLOCATION_STATUS_STYLES.fully_allocated : ALLOCATION_STATUS_STYLES.unassigned;
+                          return (
+                            <div style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '0.35rem',
+                              backgroundColor: chipStyle.bg,
+                              border: `1px solid ${chipStyle.border}`,
+                              borderRadius: '7px',
+                              padding: '0.28rem 0.65rem',
+                              fontSize: '0.78rem'
+                            }}>
+                              <span style={{ color: chipStyle.labelColor, fontWeight: 600 }}>
+                                {isFullyAllocated ? 'Status:' : 'Unassigned:'}
+                              </span>
+                              <strong style={{ color: chipStyle.color, fontWeight: 800 }}>
+                                {isFullyAllocated ? '✓ Fully Allocated' : `${pRem} pcs`}
+                              </strong>
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       {/* Right Column: Action Buttons */}
@@ -2787,6 +2794,13 @@ function BuyerPIs() {
                                   const reqQty = parseFloat(it.units) || 0;
                                   const allocQty = it.allocated_quantity !== undefined ? it.allocated_quantity : 0;
                                   const remQty = it.remaining_quantity !== undefined ? it.remaining_quantity : Math.max(0, reqQty - allocQty);
+                                  const itemAllocState = getPiAllocationState({ remaining: remQty, allocated: allocQty, total: reqQty });
+                                  const itemBadgeLabel =
+                                    itemAllocState.key === 'fully_allocated'
+                                      ? '✓ Fully Assigned'
+                                      : itemAllocState.key === 'partial'
+                                      ? 'Partial'
+                                      : 'Unassigned';
 
                                   return (
                                     <tr key={i} style={{ borderBottom: i === pItems.length - 1 ? 'none' : '1px solid #f1f5f9' }}>
@@ -2800,23 +2814,13 @@ function BuyerPIs() {
                                       </td>
                                       <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 700, color: '#0f172a' }}>{reqQty} pcs</td>
                                       <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 700, color: '#d97706' }}>{allocQty} pcs</td>
-                                      <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 800, color: remQty <= 0 ? '#dc2626' : '#16a34a' }}>
+                                      <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 800, color: itemAllocState.color }}>
                                         {remQty} pcs
                                       </td>
                                       <td style={{ padding: '6px 10px', textAlign: 'center' }}>
-                                        {remQty <= 0 ? (
-                                          <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#dc2626', backgroundColor: '#fef2f2', border: '1px solid #fecaca', padding: '1px 6px', borderRadius: '4px' }}>
-                                            Fully Assigned
-                                          </span>
-                                        ) : allocQty > 0 ? (
-                                          <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#d97706', backgroundColor: '#fffbe6', border: '1px solid #ffe58f', padding: '1px 6px', borderRadius: '4px' }}>
-                                            Partial
-                                          </span>
-                                        ) : (
-                                          <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#16a34a', backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0', padding: '1px 6px', borderRadius: '4px' }}>
-                                            Unassigned
-                                          </span>
-                                        )}
+                                        <span style={{ fontSize: '0.7rem', fontWeight: 800, color: itemAllocState.color, backgroundColor: itemAllocState.bg, border: `1px solid ${itemAllocState.border}`, padding: '1px 6px', borderRadius: '4px' }}>
+                                          {itemBadgeLabel}
+                                        </span>
                                       </td>
                                     </tr>
                                   );
@@ -3058,19 +3062,20 @@ function BuyerPIs() {
                                 }}>
                                   Draft (Unsaved)
                                 </span>
-                              ) : pRem <= 0 && pUnits > 0 ? (
-                                <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#dc2626', backgroundColor: '#fef2f2', border: '1px solid #fecaca', padding: '3px 8px', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '3px' }} title="Click to view supplier breakdown">
-                                  🔒 Fully Allocated ({pUnits} pcs)
-                                </span>
-                              ) : pAlloc > 0 ? (
-                                <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#d97706', backgroundColor: '#fffbe6', border: '1px solid #ffe58f', padding: '3px 8px', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '3px' }} title="Click to view supplier breakdown">
-                                  ⚠️ Partial ({pRem} pcs left)
-                                </span>
-                              ) : (
-                                <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#0284c7', backgroundColor: '#f0f9ff', border: '1px solid #bae6fd', padding: '3px 8px', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '3px' }} title="Click to view supplier breakdown">
-                                Unassigned ({pRem} pcs)
-                                </span>
-                              )}
+                              ) : (() => {
+                                const piAllocState = getPiAllocationState({ remaining: pRem, allocated: pAlloc, total: pUnits });
+                                const piBadgeText =
+                                  piAllocState.key === 'fully_allocated'
+                                    ? `✓ Fully Allocated (${pUnits} pcs)`
+                                    : piAllocState.key === 'partial'
+                                    ? `⚠️ Partial (${pRem} pcs left)`
+                                    : `Unassigned (${pRem} pcs)`;
+                                return (
+                                  <span style={{ fontSize: '0.74rem', fontWeight: 800, color: piAllocState.color, backgroundColor: piAllocState.bg, border: `1px solid ${piAllocState.border}`, padding: '3px 8px', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '3px' }} title="Click to view supplier breakdown">
+                                    {piBadgeText}
+                                  </span>
+                                );
+                              })()}
                             </td>
                             <td onClick={e => e.stopPropagation()} style={{ padding: '10px 12px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                               {p.isDraft ? (

@@ -6,6 +6,7 @@ import StoreCategoryModal from './StoreCategoryModal';
 import { STORE_UNIT_OPTIONS, normalizeStoreUnit } from '../utils/formatters';
 
 export default function StoreItemMasterModal({ isOpen, onClose, item, categories = [], onSuccess, onCategoryAdded }) {
+  const isEditing = Boolean(item && item.id);
   const [formData, setFormData] = useState({
     item_code: '',
     item_name: '',
@@ -61,7 +62,7 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
       setSyncRates(areEqual);
     } else {
       setFormData({
-        item_code: `IT${Math.floor(100 + Math.random() * 900)}`,
+        item_code: '',
         item_name: '',
         category: categoryList && categoryList.length > 0 ? categoryList[0].id : '',
         unit: 'No.',
@@ -151,12 +152,14 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
 
   const validateForm = () => {
     const errors = {};
-    if (!formData.item_code || !formData.item_code.trim()) {
-      errors.item_code = 'Item code is required.';
-    } else if (formData.item_code.trim().length > 50) {
-      errors.item_code = 'Item code cannot exceed 50 characters.';
-    } else if (/([^\d])\1{4,}/i.test(formData.item_code.trim())) {
-      errors.item_code = 'Item code contains invalid repetitive characters.';
+    if (isEditing) {
+      if (!formData.item_code || !formData.item_code.trim()) {
+        errors.item_code = 'Item code is required.';
+      } else if (formData.item_code.trim().length > 50) {
+        errors.item_code = 'Item code cannot exceed 50 characters.';
+      } else if (/([^\d])\1{4,}/i.test(formData.item_code.trim())) {
+        errors.item_code = 'Item code contains invalid repetitive characters.';
+      }
     }
 
     if (!formData.item_name || !formData.item_name.trim()) {
@@ -217,6 +220,7 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
     try {
       const data = new FormData();
       Object.keys(formData).forEach(key => {
+        if (key === 'item_code' && !isEditing) return;
         if (formData[key] !== null && formData[key] !== undefined) {
           data.append(key, formData[key]);
         }
@@ -226,17 +230,15 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
         data.append('image', imageFile);
       }
 
-      if (item && item.id) {
-        await api.patch(`/store/items/${item.id}/`, data, {
-          headers: { 'Content-Type': 'multipart/form-data' }
-        });
-      } else {
-        await api.post('/store/items/', data, {
-          headers: { 'Content-Type': 'multipart/form-data' }
-        });
-      }
+      const res = isEditing
+        ? await api.patch(`/store/items/${item.id}/`, data, {
+            headers: { 'Content-Type': 'multipart/form-data' }
+          })
+        : await api.post('/store/items/', data, {
+            headers: { 'Content-Type': 'multipart/form-data' }
+          });
 
-      onSuccess();
+      onSuccess(res?.data);
       onClose();
     } catch (err) {
       console.error('Failed to save store item master:', err);
@@ -423,6 +425,7 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
             )}
 
             <div className="simm-grid-2">
+              {isEditing && (
               <div>
                 <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, color: formErrors.item_code ? '#dc2626' : '#334155', marginBottom: '6px' }}>
                   Item Code *
@@ -453,7 +456,8 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
                   </div>
                 )}
               </div>
-              <div>
+              )}
+              <div style={isEditing ? undefined : { gridColumn: '1 / -1' }}>
                 <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, color: formErrors.item_name ? '#dc2626' : '#334155', marginBottom: '6px' }}>
                   Item Name *
                 </label>

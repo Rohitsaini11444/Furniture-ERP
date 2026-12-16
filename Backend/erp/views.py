@@ -6230,11 +6230,13 @@ class StoreItemViewSet(viewsets.ModelViewSet):
         skipped_items = []
 
         for idx, r in enumerate(rows_data, start=2):
-            item_code = str(r.get('item_code') or r.get('code') or f'IT{random.randint(100, 999)}').strip()
+            raw_code = str(r.get('item_code') or r.get('code') or '').strip()
             item_name = str(r.get('item_name') or r.get('name') or '').strip()
 
             if not item_name:
                 continue
+
+            item_code = raw_code or StoreItem.generate_next_item_code(used_codes=existing_codes)
 
             # Check Duplicate
             if item_code in existing_codes or item_name.lower() in [n.lower() for n in existing_names]:
@@ -9626,7 +9628,7 @@ class StoreExcelImportView(APIView):
                         continue
 
                     if not item_code:
-                        item_code = f"IT{idx:03d}"
+                        item_code = StoreItem.generate_next_item_code(used_codes=items_by_code.keys())
 
                     default_status = 'non-charge' if 'non' in status_raw else 'charge'
                     cat = self._get_or_create_category(cat_name, cat_name_map, cat_code_map, existing_cat_codes) if cat_name else default_cat

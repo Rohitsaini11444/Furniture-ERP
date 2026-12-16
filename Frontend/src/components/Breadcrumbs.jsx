@@ -145,13 +145,27 @@ function getCrumbsForPath(pathname, isAdmin = false) {
   }
 
   // Samples
-  if (pathname === '/samples') {
+  if (pathname === '/samples' || pathname === '/samples/') {
     return [{ label: 'Samples Catalog' }];
   }
-  if (pathname.startsWith('/samples/')) {
+  if (pathname === '/samples/new') {
+    return [
+      { label: 'Samples Catalog', path: '/samples' },
+      { label: 'Create Sample' }
+    ];
+  }
+  if (pathname.startsWith('/samples/view/')) {
     return [
       { label: 'Samples Catalog', path: '/samples' },
       { label: 'Sample Details' }
+    ];
+  }
+  if (pathname.startsWith('/samples/')) {
+    const sampleId = pathname.replace('/samples/', '').split('/')[0];
+    return [
+      { label: 'Samples Catalog', path: '/samples' },
+      ...(sampleId ? [{ label: 'Sample Details', path: `/samples/view/${sampleId}` }] : []),
+      { label: 'Edit Sample' }
     ];
   }
 

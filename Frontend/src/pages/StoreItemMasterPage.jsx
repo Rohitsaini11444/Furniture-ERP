@@ -29,7 +29,7 @@ export default function StoreItemMasterPage() {
 
   // Form Data State
   const [formData, setFormData] = useState({
-    item_code: `IT${Math.floor(100 + Math.random() * 900)}`,
+    item_code: '',
     item_name: '',
     category: '',
     unit: 'No.',
@@ -74,7 +74,7 @@ export default function StoreItemMasterPage() {
   } = useUnsavedChanges({
     formType: 'store_item',
     formLabel: 'Store Item Master',
-    getFormTitle: (data) => `${data?.item_code || 'IT'} - ${data?.item_name || 'New Store Item'}`,
+    getFormTitle: (data) => data?.item_code ? `${data.item_code} - ${data?.item_name || 'Store Item'}` : (data?.item_name || 'New Store Item'),
     getFormData: () => formData,
     targetPath: '/store-management/item-master/new',
     onSaveForm: async () => {
@@ -224,12 +224,14 @@ export default function StoreItemMasterPage() {
 
   const validateForm = () => {
     const errors = {};
-    if (!formData.item_code || !formData.item_code.trim()) {
-      errors.item_code = 'Item code is required.';
-    } else if (formData.item_code.trim().length > 50) {
-      errors.item_code = 'Item code cannot exceed 50 characters.';
-    } else if (/([^\d])\1{4,}/i.test(formData.item_code.trim())) {
-      errors.item_code = 'Item code contains invalid repetitive characters.';
+    if (isEditing) {
+      if (!formData.item_code || !formData.item_code.trim()) {
+        errors.item_code = 'Item code is required.';
+      } else if (formData.item_code.trim().length > 50) {
+        errors.item_code = 'Item code cannot exceed 50 characters.';
+      } else if (/([^\d])\1{4,}/i.test(formData.item_code.trim())) {
+        errors.item_code = 'Item code contains invalid repetitive characters.';
+      }
     }
 
     if (!formData.item_name || !formData.item_name.trim()) {
@@ -293,6 +295,7 @@ export default function StoreItemMasterPage() {
 
     const payload = new FormData();
     Object.keys(formData).forEach(key => {
+      if (key === 'item_code' && !isEditing) return;
       if (formData[key] !== null && formData[key] !== undefined) {
         payload.append(key, formData[key]);
       }
@@ -307,13 +310,17 @@ export default function StoreItemMasterPage() {
       : api.post('/store/items/', payload, { headers: { 'Content-Type': 'multipart/form-data' } });
 
     req
-      .then(() => {
+      .then((res) => {
         if (currentDraftId) clearDraft(currentDraftId);
         setIsDirty(false);
-        setSuccessMsg(isEditing ? 'Store item updated successfully!' : 'Store item created successfully!');
+        const createdCode = res?.data?.item_code;
+        const msg = isEditing
+          ? 'Store item updated successfully!'
+          : (createdCode ? `Store item created successfully! (Code: ${createdCode})` : 'Store item created successfully!');
+        setSuccessMsg(msg);
         setToastNotification({
           type: 'success',
-          message: isEditing ? 'Store item updated successfully!' : 'Store item created successfully!'
+          message: msg
         });
         setTimeout(() => navigate('/store-management'), 1200);
       })
@@ -624,7 +631,8 @@ export default function StoreItemMasterPage() {
         }}>
           <form id="store-item-master-form" noValidate onSubmit={handleSubmitForm}>
             <div className="item-master-form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1.25rem' }}>
-              {/* Item Code */}
+              {/* Item Code (shown when editing an existing item; auto-generated in sequence on backend during create) */}
+              {isEditing && (
               <div>
                 <label style={{ display: 'block', fontWeight: 700, fontSize: '0.85rem', color: formErrors.item_code ? '#dc2626' : '#334155', marginBottom: '0.4rem' }}>
                   Item Code *
@@ -635,7 +643,7 @@ export default function StoreItemMasterPage() {
                   value={formData.item_code}
                   onChange={handleChange}
                   required
-                  placeholder="e.g. IT-101"
+                  placeholder="e.g. IT1001"
                   style={{
                     width: '100%',
                     padding: '0.65rem 0.85rem',
@@ -653,6 +661,7 @@ export default function StoreItemMasterPage() {
                   </div>
                 )}
               </div>
+              )}
 
               {/* Item Name */}
               <div>
