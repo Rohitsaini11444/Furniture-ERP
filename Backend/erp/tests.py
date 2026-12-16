@@ -2622,6 +2622,97 @@ class StoreMaterialInFilterTests(APITestCase):
         self.assertEqual(res_search.data['results'][0]['voucher_no'], 'INW-F-003')
 
 
+class StoreItemSequentialCodeTests(APITestCase):
+    """Verify StoreItem sequential IT<number> code generation on create & import."""
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='seq_admin',
+            password='testpassword123',
+            role=RoleChoices.ADMIN,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+    def test_sequential_item_code_from_empty_and_existing_max(self):
+        # Empty DB starts at IT001 -> IT002
+        res1 = self.client.post('/api/store/items/', {
+            'item_name': 'First Item',
+            'unit': 'No.',
+            'base_rate': '10.00',
+        }, format='json')
+        self.assertEqual(res1.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res1.data['item_code'], 'IT001')
+
+        res2 = self.client.post('/api/store/items/', {
+            'item_name': 'Second Item',
+            'unit': 'No.',
+            'base_rate': '20.00',
+        }, format='json')
+        self.assertEqual(res2.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res2.data['item_code'], 'IT002')
+
+        # Non-sequential codes (TL-XYZ, IT-9999) should be ignored, IT1000 becomes max
+        StoreItem.objects.create(item_code='TL-XYZ', item_name='Tally Imported Item')
+        StoreItem.objects.create(item_code='IT-9999', item_name='Hyphenated Item')
+        StoreItem.objects.create(item_code='IT1000', item_name='Existing Thousandth Item')
+
+        res3 = self.client.post('/api/store/items/', {
+            'item_name': 'Next After 1000',
+            'unit': 'No.',
+            'base_rate': '30.00',
+        }, format='json')
+        self.assertEqual(res3.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res3.data['item_code'], 'IT1001')
+
+        # Blank item_code on create also assigns next sequence
+        res4 = self.client.post('/api/store/items/', {
+            'item_code': '   ',
+            'item_name': 'Next After 1001',
+            'unit': 'No.',
+            'base_rate': '40.00',
+        }, format='json')
+        self.assertEqual(res4.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res4.data['item_code'], 'IT1002')
+
+        # Editing existing item keeps code, and clearing code on PATCH is rejected
+        patch_keep = self.client.patch(f"/api/store/items/{res3.data['id']}/", {
+            'item_name': 'Next After 1000 Updated',
+        }, format='json')
+        self.assertEqual(patch_keep.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_keep.data['item_code'], 'IT1001')
+
+        patch_blank = self.client.patch(f"/api/store/items/{res3.data['id']}/", {
+            'item_code': '',
+        }, format='json')
+        self.assertEqual(patch_blank.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_excel_import_missing_code_assigns_sequential_codes(self):
+        StoreItem.objects.create(item_code='IT1000', item_name='Existing 1000')
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(['Item Name', 'Unit', 'Base Rate'])
+        ws.append(['Imported Item A', 'pcs', 15])
+        ws.append(['Imported Item B', 'pcs', 25])
+        buf = io.BytesIO()
+        wb.save(buf)
+
+        excel_file = SimpleUploadedFile(
+            'items_no_code.xlsx',
+            buf.getvalue(),
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        imp_res = self.client.post(
+            '/api/store/items/import-excel/',
+            {'file': excel_file},
+            format='multipart',
+        )
+        self.assertEqual(imp_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(imp_res.data['imported'], 2)
+        self.assertEqual(StoreItem.objects.get(item_name='Imported Item A').item_code, 'IT1001')
+        self.assertEqual(StoreItem.objects.get(item_name='Imported Item B').item_code, 'IT1002')
+
+
+
 
 
 

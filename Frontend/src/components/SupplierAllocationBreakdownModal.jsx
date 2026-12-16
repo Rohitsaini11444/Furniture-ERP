@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { X, Building2, FileText, CheckCircle2, ChevronRight, Layers, ShoppingBag } from 'lucide-react';
+import { X, Building2, FileText, Layers, ShoppingBag } from 'lucide-react';
+import { ALLOCATION_STATUS_STYLES, getPiAllocationState } from '../utils/formatters';
 
 export default function SupplierAllocationBreakdownModal({ isOpen, onClose, piData }) {
   const [activeTab, setActiveTab] = useState('suppliers'); // 'suppliers' | 'items'
@@ -43,14 +44,20 @@ export default function SupplierAllocationBreakdownModal({ isOpen, onClose, piDa
             <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#d97706', marginTop: '2px' }}>{allocatedUnits} pcs</div>
           </div>
 
-          <div style={{ backgroundColor: remainingUnits <= 0 ? '#fef2f2' : '#f0fdf4', border: remainingUnits <= 0 ? '1px solid #fecaca' : '1px solid #bbf7d0', padding: '0.75rem 1rem', borderRadius: '10px' }}>
-            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: remainingUnits <= 0 ? '#dc2626' : '#16a34a', textTransform: 'uppercase' }}>
-              {remainingUnits <= 0 ? 'Fully Allocated' : 'Unassigned Remaining'}
-            </span>
-            <div style={{ fontSize: '1.25rem', fontWeight: 800, color: remainingUnits <= 0 ? '#dc2626' : '#16a34a', marginTop: '2px' }}>
-              {remainingUnits} pcs
-            </div>
-          </div>
+          {(() => {
+            const isFullyAllocated = remainingUnits <= 0 && (totalUnits > 0 || allocatedUnits > 0);
+            const summaryStyle = isFullyAllocated ? ALLOCATION_STATUS_STYLES.fully_allocated : ALLOCATION_STATUS_STYLES.unassigned;
+            return (
+              <div style={{ backgroundColor: summaryStyle.bg, border: `1px solid ${summaryStyle.border}`, padding: '0.75rem 1rem', borderRadius: '10px' }}>
+                <span style={{ fontSize: '0.72rem', fontWeight: 700, color: summaryStyle.labelColor, textTransform: 'uppercase' }}>
+                  {isFullyAllocated ? 'Fully Allocated' : 'Unassigned Remaining'}
+                </span>
+                <div style={{ fontSize: '1.25rem', fontWeight: 800, color: summaryStyle.color, marginTop: '2px' }}>
+                  {remainingUnits} pcs
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Tab Selection */}
@@ -155,7 +162,14 @@ export default function SupplierAllocationBreakdownModal({ isOpen, onClose, piDa
                 {items.map((it, i) => {
                   const reqQty = parseFloat(it.units) || 0;
                   const allocQty = it.allocated_quantity !== undefined ? it.allocated_quantity : 0;
-                  const remQty = it.remaining_quantity !== undefined ? it.remaining_quantity : max(0, reqQty - allocQty);
+                  const remQty = it.remaining_quantity !== undefined ? it.remaining_quantity : Math.max(0, reqQty - allocQty);
+                  const itemAllocState = getPiAllocationState({ remaining: remQty, allocated: allocQty, total: reqQty });
+                  const itemBadgeLabel =
+                    itemAllocState.key === 'fully_allocated'
+                      ? '✓ Fully Assigned'
+                      : itemAllocState.key === 'partial'
+                      ? 'Partial'
+                      : 'Unassigned';
 
                   return (
                     <tr key={i} style={{ borderBottom: '1px solid #f1f5f9' }}>
@@ -165,23 +179,13 @@ export default function SupplierAllocationBreakdownModal({ isOpen, onClose, piDa
                       </td>
                       <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 700 }}>{reqQty} pcs</td>
                       <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 700, color: '#d97706' }}>{allocQty} pcs</td>
-                      <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 800, color: remQty <= 0 ? '#dc2626' : '#16a34a' }}>
+                      <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 800, color: itemAllocState.color }}>
                         {remQty} pcs
                       </td>
                       <td style={{ padding: '8px 10px', textAlign: 'center' }}>
-                        {remQty <= 0 ? (
-                          <span style={{ fontSize: '0.72rem', fontWeight: 800, color: '#dc2626', backgroundColor: '#fef2f2', border: '1px solid #fecaca', padding: '2px 6px', borderRadius: '4px' }}>
-                            Fully Assigned
-                          </span>
-                        ) : allocQty > 0 ? (
-                          <span style={{ fontSize: '0.72rem', fontWeight: 800, color: '#d97706', backgroundColor: '#fffbe6', border: '1px solid #ffe58f', padding: '2px 6px', borderRadius: '4px' }}>
-                            Partial
-                          </span>
-                        ) : (
-                          <span style={{ fontSize: '0.72rem', fontWeight: 800, color: '#16a34a', backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0', padding: '2px 6px', borderRadius: '4px' }}>
-                            Unassigned
-                          </span>
-                        )}
+                        <span style={{ fontSize: '0.72rem', fontWeight: 800, color: itemAllocState.color, backgroundColor: itemAllocState.bg, border: `1px solid ${itemAllocState.border}`, padding: '2px 6px', borderRadius: '4px' }}>
+                          {itemBadgeLabel}
+                        </span>
                       </td>
                     </tr>
                   );

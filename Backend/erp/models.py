@@ -1310,7 +1310,41 @@ class StoreItem(models.Model):
         verbose_name = "Store Item"
         verbose_name_plural = "Store Items"
 
+    @classmethod
+    def generate_next_item_code(cls, used_codes=None):
+        """
+        Return the next sequential IT<code> (e.g. IT1000 -> IT1001, or IT001 when none exist).
+        Scans existing DB item codes matching ^IT(<digits>)$ and any optional in-batch used_codes.
+        """
+        codes = list(cls.objects.values_list('item_code', flat=True))
+        if used_codes:
+            codes.extend(used_codes)
+
+        max_num = 0
+        existing_upper = set()
+        for raw in codes:
+            if not raw:
+                continue
+            cleaned = str(raw).strip()
+            existing_upper.add(cleaned.upper())
+            match = re.match(r'^IT(\d+)$', cleaned, re.IGNORECASE)
+            if match:
+                num = int(match.group(1))
+                if num > max_num:
+                    max_num = num
+
+        next_num = max_num + 1
+        while True:
+            candidate = f"IT{next_num:03d}"
+            if candidate.upper() not in existing_upper:
+                return candidate
+            next_num += 1
+
     def save(self, *args, **kwargs):
+        if not self.item_code or not str(self.item_code).strip():
+            self.item_code = self.generate_next_item_code()
+        else:
+            self.item_code = str(self.item_code).strip()
         legacy_erp_units = {'pcs', 'pc', 'piece', 'pieces', 'meter', 'meters'}
         if self.tally_unit is not None:
             self.tally_unit = self.tally_unit.strip() or None

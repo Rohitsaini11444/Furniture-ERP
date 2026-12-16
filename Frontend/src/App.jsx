@@ -10,6 +10,7 @@ import ProtectedRoute from './components/ProtectedRoute';
 import Login          from './pages/Login';
 import Dashboard          from './pages/Dashboard';
 import Samples            from './pages/Samples';
+import SampleDetail       from './pages/SampleDetail';
 import Finishing          from './pages/Finishing';
 import UserManagement     from './pages/UserManagement';
 import ProductionPipeline from './pages/ProductionPipeline';
@@ -272,7 +273,7 @@ function Navbar() {
         }
       });
     } else {
-      navigate(`/samples/${item.id}`);
+      navigate(`/samples/view/${item.id}`);
     }
   };
 
@@ -1630,6 +1631,7 @@ function AppLayout() {
 
             <Route path="/" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
             <Route path="/samples" element={<ProtectedRoute allowedRoles={['admin']}><Samples /></ProtectedRoute>} />
+            <Route path="/samples/view/:id" element={<ProtectedRoute allowedRoles={['admin']}><SampleDetail /></ProtectedRoute>} />
             <Route path="/samples/:id" element={<ProtectedRoute allowedRoles={['admin']}><Samples /></ProtectedRoute>} />
             <Route path="/finishing" element={<ProtectedRoute allowedRoles={['admin']}><Finishing /></ProtectedRoute>} />
             <Route path="/finishing/:id" element={<ProtectedRoute allowedRoles={['admin']}><Finishing /></ProtectedRoute>} />

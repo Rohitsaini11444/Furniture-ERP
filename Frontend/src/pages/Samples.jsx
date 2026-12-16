@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import api from '../api/axios';
-import { X, Search, Upload, ImageIcon, Filter, ArrowLeft, ChevronRight, Package, FileSpreadsheet, Download, AlertCircle, CheckCircle, Trash2, FileText, FileEdit, Palette, Shield, Gem, Scissors, Layers } from 'lucide-react';
+import { X, Search, Upload, ImageIcon, Filter, ArrowLeft, ChevronRight, Package, FileSpreadsheet, Download, AlertCircle, CheckCircle, Trash2, FileText, FileEdit } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import { TableSkeleton, CardSkeleton } from '../components/TableSkeleton';
 import { OrderBySelect, ORDER_OPTIONS_DATE_PRODUCT } from '../components/OrderBySelect';
@@ -11,35 +11,17 @@ import { useLastVisitedItem } from '../hooks/useLastVisitedItem';
 import useUnsavedChanges from '../hooks/useUnsavedChanges';
 import UnsavedChangesModal from '../components/UnsavedChangesModal';
 import { useDrafts } from '../context/DraftsContext';
-
-
-
-// ─── Finish Categories Configuration for Samples ──────────────────────────────
-const FINISH_CATEGORIES_CONFIG = {
-  wood: { id: 'wood', label: 'Wood Finish', shortLabel: 'Wood', icon: Palette, color: '#9a5323', bg: '#fff2e2', border: '#e6ded3', placeholder: '-- Select Wood Finish --' },
-  metal: { id: 'metal', label: 'Metal Finish', shortLabel: 'Metal', icon: Shield, color: '#334155', bg: '#f1f5f9', border: '#cbd5e1', placeholder: '-- Select Metal Finish --' },
-  marble: { id: 'marble', label: 'Marble Finish', shortLabel: 'Marble', icon: Gem, color: '#047857', bg: '#ecfdf5', border: '#a7f3d0', placeholder: '-- Select Marble Finish --' },
-  fabric: { id: 'fabric', label: 'Fabric Type', shortLabel: 'Fabric', icon: Scissors, color: '#7c3aed', bg: '#f5f3ff', border: '#ddd6fe', placeholder: '-- Select Fabric Type --' },
-  plastic: { id: 'plastic', label: 'Plastic Type', shortLabel: 'Plastic', icon: Layers, color: '#0284c7', bg: '#f0f9ff', border: '#bae6fd', placeholder: '-- Select Plastic Type --' },
-};
-
-const detectFinishCategory = (finishName, options = []) => {
-  if (!finishName) return 'wood';
-  const trimmed = String(finishName).trim();
-  const match = options.find(o => 
-    (o.name && o.name.toLowerCase() === trimmed.toLowerCase()) || 
-    o.id === trimmed || 
-    (o.finish_code && o.finish_code.toLowerCase() === trimmed.toLowerCase())
-  );
-  if (match && match.category) return match.category;
-  
-  const lower = trimmed.toLowerCase();
-  if (lower.includes('iron') || lower.includes('steel') || lower.includes('brass') || lower.includes('metal') || lower.includes('copper') || lower.includes('coating') || lower.includes('powder') || lower.includes('black')) return 'metal';
-  if (lower.includes('marble') || lower.includes('stone') || lower.includes('granite') || lower.includes('travertine') || lower.includes('carrara')) return 'marble';
-  if (lower.includes('fabric') || lower.includes('velvet') || lower.includes('linen') || lower.includes('cotton') || lower.includes('leatherette') || lower.includes('boucle') || lower.includes('chenille')) return 'fabric';
-  if (lower.includes('plastic') || lower.includes('poly') || lower.includes('acrylic') || lower.includes('abs') || lower.includes('pvc') || lower.includes('hdpe') || lower.includes('nylon')) return 'plastic';
-  return 'wood';
-};
+import SampleLightbox from '../components/SampleLightbox';
+import {
+  FINISH_CATEGORIES_CONFIG,
+  detectFinishCategory,
+  formatFinishMeta,
+  formatCbm,
+  formatUsd,
+  formatSizeCm,
+  formatSizeInch,
+  extractSampleFinishPills,
+} from '../utils/sampleHelpers';
 
 const emptyForm = {
   sample_id: '',
@@ -62,134 +44,6 @@ const emptyForm = {
   size_length: '',
   size_breadth: '',
   size_height: '',
-};
-
-// ─── Formatters & Finish Extractor for Compact Table ──────────────────────────
-const formatCbm = (val) => {
-  if (val === null || val === undefined || val === '') return '—';
-  const n = parseFloat(val);
-  return isNaN(n) ? String(val) : n.toFixed(4);
-};
-
-const formatUsd = (val) => {
-  if (val === null || val === undefined || val === '' || Number(val) === 0) return '—';
-  const n = parseFloat(val);
-  return isNaN(n) ? `$${val}` : `$${n.toFixed(2)}`;
-};
-
-const formatDimVal = (val) => {
-  if (val === null || val === undefined || val === '') return null;
-  const n = parseFloat(val);
-  if (isNaN(n) || n === 0) return null;
-  return n.toFixed(2);
-};
-
-const formatSizeCm = (s) => {
-  const l = formatDimVal(s.size_length);
-  const b = formatDimVal(s.size_breadth);
-  const h = formatDimVal(s.size_height);
-  const dims = [l, b, h].filter(Boolean);
-  if (dims.length === 0) return '—';
-  return dims.join(' × ');
-};
-
-const formatSizeInch = (s) => {
-  let l = formatDimVal(s.size_length_inch);
-  if (!l && s.size_length) {
-    const n = parseFloat(s.size_length) / 2.54;
-    if (!isNaN(n) && n > 0) l = n.toFixed(2);
-  }
-
-  let b = formatDimVal(s.size_breadth_inch);
-  if (!b && s.size_breadth) {
-    const n = parseFloat(s.size_breadth) / 2.54;
-    if (!isNaN(n) && n > 0) b = n.toFixed(2);
-  }
-
-  let h = formatDimVal(s.size_height_inch);
-  if (!h && s.size_height) {
-    const n = parseFloat(s.size_height) / 2.54;
-    if (!isNaN(n) && n > 0) h = n.toFixed(2);
-  }
-
-  const dims = [l, b, h].filter(Boolean);
-  if (dims.length === 0) return '—';
-  return dims.join(' × ');
-};
-
-const extractSampleFinishPills = (s, finishesOptions = []) => {
-  const pills = [];
-
-  const addCatValues = (catKey, valString) => {
-    if (!valString) return;
-    const parts = String(valString).split(/\s*[\/,]\s*/).map(p => p.trim()).filter(Boolean);
-    parts.forEach(part => {
-      const cfg = FINISH_CATEGORIES_CONFIG[catKey] || FINISH_CATEGORIES_CONFIG.wood;
-      pills.push({
-        cat: catKey,
-        label: cfg.shortLabel || catKey,
-        fullLabel: part
-      });
-    });
-  };
-
-  addCatValues('wood', s.wood_finish);
-  addCatValues('metal', s.metal_finish);
-  addCatValues('marble', s.marble_finish);
-  addCatValues('fabric', s.fabric_type);
-  addCatValues('plastic', s.plastic_type);
-
-  if (pills.length === 0 && s.finish_color) {
-    const parts = String(s.finish_color).split(/\s*[\/,]\s*/).map(p => p.trim()).filter(Boolean);
-    parts.forEach(part => {
-      const cat = detectFinishCategory(part, finishesOptions);
-      const cfg = FINISH_CATEGORIES_CONFIG[cat] || FINISH_CATEGORIES_CONFIG.wood;
-      pills.push({
-        cat,
-        label: cfg.shortLabel || cat,
-        fullLabel: part
-      });
-    });
-  }
-
-  if (pills.length === 0 && s.finish_detail) {
-    const cat = s.finish_detail.category || detectFinishCategory(s.finish_detail.name, finishesOptions);
-    const cfg = FINISH_CATEGORIES_CONFIG[cat] || FINISH_CATEGORIES_CONFIG.wood;
-    pills.push({
-      cat,
-      label: cfg.shortLabel || cat,
-      fullLabel: s.finish_detail.name,
-      code: s.finish_detail.finish_code
-    });
-  } else if (s.finish_detail?.name && finishesOptions.length > 0) {
-    const finCat = (s.finish_detail.category || 'wood').toLowerCase();
-    const catPills = pills.filter(p => p.cat === finCat);
-    if (catPills.length === 1) {
-      const targetPill = catPills[0];
-      const matchesCatalog = finishesOptions.some(
-        f => f.name && f.name.toLowerCase() === targetPill.fullLabel.toLowerCase()
-      );
-      const alreadyHasLiveName = pills.some(
-        p => p.fullLabel.toLowerCase() === s.finish_detail.name.toLowerCase()
-      );
-      if (!matchesCatalog && !alreadyHasLiveName) {
-        targetPill.fullLabel = s.finish_detail.name;
-        targetPill.code = s.finish_detail.finish_code;
-      }
-    }
-  }
-
-  if (pills.length === 0 && s.finish) {
-    const cat = detectFinishCategory(s.finish, finishesOptions);
-    const cfg = FINISH_CATEGORIES_CONFIG[cat] || FINISH_CATEGORIES_CONFIG.wood;
-    pills.push({
-      cat,
-      label: cfg.shortLabel || cat,
-      fullLabel: s.finish
-    });
-  }
-
-  return pills;
 };
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
@@ -261,82 +115,18 @@ function ImageGrid({ images, onRemove, onPreview }) {
   );
 }
 
-// ─── Lightbox ─────────────────────────────────────────────────────────────────
-
-function Lightbox({ images, startIndex = 0, onClose, title }) {
-  const [current, setCurrent] = React.useState(startIndex);
-
-  React.useEffect(() => {
-    setCurrent(startIndex || 0);
-  }, [startIndex]);
-
-  React.useEffect(() => {
-    const handleKey = (e) => {
-      if (e.key === 'Escape') onClose();
-      if (e.key === 'ArrowRight') setCurrent(i => Math.min(i + 1, images.length - 1));
-      if (e.key === 'ArrowLeft')  setCurrent(i => Math.max(i - 1, 0));
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [images?.length, onClose]);
-
-  if (!images || images.length === 0) return null;
-
-  const currentItem = images[current];
-  const src = currentItem?.preview ?? currentItem?.image_url ?? (typeof currentItem === 'string' ? currentItem : currentItem?.image || '');
-
-  return (
-    <div className="lightbox-overlay" onClick={onClose}>
-      <div className="lightbox-box" onClick={e => e.stopPropagation()}>
-        <button type="button" className="lightbox-close" onClick={onClose} title="Close (Esc)">
-          <X size={22} />
-        </button>
-
-        {title && (
-          <div className="lightbox-title-badge">
-            {title}
-          </div>
-        )}
-
-        {images.length > 1 && (
-          <button
-            type="button"
-            className="lightbox-arrow lightbox-arrow-left"
-            onClick={() => setCurrent(i => Math.max(i - 1, 0))}
-            disabled={current === 0}
-            title="Previous image (←)"
-          >&#8592;</button>
-        )}
-
-        <img src={src} alt={title || `preview-${current}`} className="lightbox-img" />
-
-        {images.length > 1 && (
-          <button
-            type="button"
-            className="lightbox-arrow lightbox-arrow-right"
-            onClick={() => setCurrent(i => Math.min(i + 1, images.length - 1))}
-            disabled={current === images.length - 1}
-            title="Next image (→)"
-          >&#8594;</button>
-        )}
-
-        {images.length > 1 && (
-          <div className="lightbox-counter">{current + 1} / {images.length}</div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 function Samples() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { user, isAdmin } = useAuth();
+  const { isAdmin } = useAuth();
   const { drafts, deleteDraft } = useDrafts();
+  const isEditMode = Boolean(id && id !== 'new');
+  const exitTarget = isEditMode ? `/samples/view/${id}` : '/samples';
 
   const [samples, setSamples] = useState([]);
   const [buyers, setBuyers] = useState([]);
   const location = useLocation();
+  const saveSampleRef = useRef(null);
 
   const {
     isDirty,
@@ -358,14 +148,7 @@ function Samples() {
     },
     getFormData: () => ({ formData, materialsList, finishesList }),
     targetPath: '/samples/new',
-    onSaveForm: async () => {
-      const formEl = document.getElementById('sample-form');
-      if (formEl) {
-        formEl.requestSubmit();
-        return true;
-      }
-      return false;
-    }
+    onSaveForm: async () => (saveSampleRef.current ? saveSampleRef.current(true) : false),
   });
 
   const [loading, setLoading] = useState(true);
@@ -533,13 +316,7 @@ function Samples() {
     ];
     finishesOptions.forEach(f => {
       const codeStr = f.finish_code ? `[${f.finish_code}] ` : '';
-      let detailAttr = f.wood_type;
-      if (f.category === 'metal') detailAttr = [f.metal_type, f.coating_type].filter(Boolean).join(' · ');
-      else if (f.category === 'marble') detailAttr = [f.marble_type, f.surface_treatment].filter(Boolean).join(' · ');
-      else if (f.category === 'fabric') detailAttr = [f.material_type, f.pattern].filter(Boolean).join(' · ');
-      else if (f.category === 'plastic') detailAttr = [f.plastic_type, f.plastic_finish].filter(Boolean).join(' · ');
-
-      const subStr = [f.color, detailAttr].filter(Boolean).join(' · ');
+      const subStr = formatFinishMeta(f);
       const catObj = FINISH_CATEGORIES_CONFIG[f.category] || FINISH_CATEGORIES_CONFIG.wood;
       opts.push({
         value: f.name,
@@ -566,13 +343,7 @@ function Samples() {
     const filtered = finishesOptions.filter(f => (f.category || 'wood') === catKey);
     filtered.forEach(f => {
       const codeStr = f.finish_code ? `[${f.finish_code}] ` : '';
-      let detailAttr = f.wood_type;
-      if (catKey === 'metal') detailAttr = [f.metal_type, f.coating_type].filter(Boolean).join(' · ');
-      else if (catKey === 'marble') detailAttr = [f.marble_type, f.surface_treatment].filter(Boolean).join(' · ');
-      else if (catKey === 'fabric') detailAttr = [f.material_type, f.pattern].filter(Boolean).join(' · ');
-      else if (catKey === 'plastic') detailAttr = [f.plastic_type, f.plastic_finish].filter(Boolean).join(' · ');
-
-      const subStr = [f.color, detailAttr].filter(Boolean).join(' · ');
+      const subStr = formatFinishMeta(f);
       opts.push({
         value: f.name,
         label: `${codeStr}${f.name}${subStr ? ` (${subStr})` : ''}`,
@@ -583,7 +354,7 @@ function Samples() {
       });
     });
     return opts;
-  }, [finishesOptions]);
+  }, [finishesOptions, finishSelectOptions]);
 
   const [debouncedSearch, setDebouncedSearch] = useState(filterSearch);
   useEffect(() => {
@@ -1086,8 +857,11 @@ function Samples() {
     setSubmitting(true);
     try {
       await api.delete(`/samples/${editingId}/`);
+      try {
+        sessionStorage.removeItem('last_visited_samples');
+      } catch {}
       setShowDeleteConfirm(false);
-      closeModal();
+      closeModal('/samples');
       fetchSamples();
     } catch (err) {
       console.error('Failed to delete sample:', err);
@@ -1104,15 +878,15 @@ function Samples() {
     navigate('/samples/new');
   };
 
-  const openEditModal = (sample) => {
+  const openDetailView = (sample) => {
     setFormErrors({});
-    navigate(`/samples/${sample.id}`);
+    navigate(`/samples/view/${sample.id}`);
   };
 
-  const closeModal = () => {
+  const closeModal = (targetPath = '/samples') => {
     setFormErrors({});
     setShowDeleteConfirm(false);
-    navigate('/samples');
+    navigate(targetPath);
   };
 
   // ── Validation ─────────────────────────────────────────────────────────────
@@ -1251,10 +1025,9 @@ function Samples() {
 
   // ── Submit ─────────────────────────────────────────────────────────────────
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const saveSample = async (skipNavigate = false) => {
     if (!validateForm()) {
-      return;
+      return false;
     }
 
     setSubmitting(true);
@@ -1310,8 +1083,11 @@ function Samples() {
 
       if (currentDraftId) clearDraft(currentDraftId);
       setIsDirty(false);
-      closeModal();
+      if (!skipNavigate) {
+        closeModal(editingId ? `/samples/view/${sampleId}` : '/samples');
+      }
       fetchSamples();
+      return true;
     } catch (err) {
       console.error('Submit error', err);
       const data = err.response?.data;
@@ -1337,9 +1113,17 @@ function Samples() {
       } else {
         setFormErrors({ general: 'Failed to save sample. Please check your inputs.' });
       }
+      return false;
     } finally {
       setSubmitting(false);
     }
+  };
+
+  saveSampleRef.current = saveSample;
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    await saveSample(false);
   };
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -1374,7 +1158,7 @@ function Samples() {
               <button
                 type="button"
                 onClick={() => {
-                  if (confirmExit('/samples')) closeModal();
+                  if (confirmExit(exitTarget)) closeModal(exitTarget);
                 }}
                 style={{
                   width: '38px',
@@ -1389,7 +1173,7 @@ function Samples() {
                   cursor: 'pointer',
                   transition: 'all 0.15s ease'
                 }}
-                title="Back to Samples Catalog"
+                title={isEditMode ? 'Back to Sample Details' : 'Back to Samples Catalog'}
               >
                 <ArrowLeft size={20} />
               </button>
@@ -2092,7 +1876,7 @@ function Samples() {
                   <button
                     type="button"
                     onClick={() => {
-                      if (confirmExit('/samples')) closeModal();
+                      if (confirmExit(exitTarget)) closeModal(exitTarget);
                     }}
                     style={{
                       padding: '0.65rem 1.25rem',
@@ -2213,15 +1997,6 @@ function Samples() {
                 </div>
               </div>
             </div>
-          )}
-
-          {/* Lightbox for previewing sample images */}
-          {lightboxIndex !== null && (
-            <Lightbox
-              images={images}
-              startIndex={lightboxIndex}
-              onClose={() => setLightboxIndex(null)}
-            />
           )}
         </div>
       ) : (
@@ -2594,7 +2369,7 @@ function Samples() {
                           } else if (s.isDraft) {
                             navigate('/samples/new', { state: { draftId: s.rawDraft.id, draftData: s.rawDraft.data } });
                           } else {
-                            openEditModal(s);
+                            openDetailView(s);
                           }
                         }}
                         style={{
@@ -2821,7 +2596,7 @@ function Samples() {
                       } else if (s.isDraft) {
                         navigate('/samples/new', { state: { draftId: s.rawDraft.id, draftData: s.rawDraft.data } });
                       } else {
-                        openEditModal(s);
+                        openDetailView(s);
                       }
                     }}
                     style={{ backgroundColor: selectedRowIds.has(s.id) ? '#f0fdf4' : undefined }}
@@ -2961,7 +2736,7 @@ function Samples() {
 
       {/* Lightbox for catalog list preview */}
       {previewLightbox && (
-        <Lightbox
+        <SampleLightbox
           images={previewLightbox.images}
           startIndex={previewLightbox.startIndex || 0}
           title={previewLightbox.title}
@@ -2971,7 +2746,7 @@ function Samples() {
 
       {/* Lightbox for form preview */}
       {lightboxIndex !== null && (
-        <Lightbox
+        <SampleLightbox
           images={images}
           startIndex={lightboxIndex}
           onClose={() => setLightboxIndex(null)}

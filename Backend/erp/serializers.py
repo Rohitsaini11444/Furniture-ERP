@@ -3,6 +3,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from django.contrib.auth import authenticate
+from django.db import IntegrityError, transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 from rest_framework import serializers
@@ -2855,6 +2856,7 @@ class StoreItemCompactSerializer(serializers.ModelSerializer):
 
 
 class StoreItemSerializer(serializers.ModelSerializer):
+    item_code = serializers.CharField(max_length=50, required=False, allow_blank=True, allow_null=True)
     category_name = serializers.CharField(source='category.name', read_only=True)
     total_stock_qty = serializers.ReadOnlyField()
     total_issued_qty = serializers.ReadOnlyField()
@@ -2926,6 +2928,8 @@ class StoreItemSerializer(serializers.ModelSerializer):
     def validate_item_code(self, value):
         val = (value or "").strip()
         if not val:
+            if self.instance is None:
+                return ""
             raise serializers.ValidationError("Item code is required.")
         if len(val) > 50:
             raise serializers.ValidationError("Item code cannot exceed 50 characters.")
@@ -2937,6 +2941,21 @@ class StoreItemSerializer(serializers.ModelSerializer):
         if qs.exists():
             raise serializers.ValidationError(f"Item code '{val}' is already in use by another store item.")
         return val
+
+    def create(self, validated_data):
+        explicit_code = (validated_data.pop('item_code', None) or '').strip()
+        if explicit_code:
+            validated_data['item_code'] = explicit_code
+            return super().create(validated_data)
+
+        for attempt in range(5):
+            candidate = StoreItem.generate_next_item_code()
+            try:
+                with transaction.atomic():
+                    return StoreItem.objects.create(item_code=candidate, **validated_data)
+            except IntegrityError:
+                if attempt == 4:
+                    raise
 
     def validate_item_name(self, value):
         val = (value or "").strip()

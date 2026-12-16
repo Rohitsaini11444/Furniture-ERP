@@ -168,3 +168,37 @@ export function extractApiErrorMessage(err, fallbackMsg = 'Operation failed. Ple
   }
   return fallbackMsg;
 }
+
+export const ALLOCATION_STATUS_STYLES = {
+  fully_allocated: {
+    color: '#15803d',
+    labelColor: '#166534',
+    bg: '#f0fdf4',
+    border: '#bbf7d0',
+  },
+  partial: {
+    color: '#d97706',
+    labelColor: '#b45309',
+    bg: '#fffbe6',
+    border: '#ffe58f',
+  },
+  unassigned: {
+    color: '#0284c7',
+    labelColor: '#0369a1',
+    bg: '#f0f9ff',
+    border: '#bae6fd',
+  },
+};
+
+export function getPiAllocationState({ remaining = 0, allocated = 0, total = 0 }) {
+  const rem = Number(remaining) || 0;
+  const alloc = Number(allocated) || 0;
+  const tot = Number(total) || 0;
+  if (rem <= 0 && (tot > 0 || alloc > 0)) {
+    return { key: 'fully_allocated', ...ALLOCATION_STATUS_STYLES.fully_allocated };
+  }
+  if (alloc > 0) {
+    return { key: 'partial', ...ALLOCATION_STATUS_STYLES.partial };
+  }
+  return { key: 'unassigned', ...ALLOCATION_STATUS_STYLES.unassigned };
+}
