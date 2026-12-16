@@ -16,7 +16,7 @@ from .models import (
     BuyerPI, BuyerPIItem,
     UserSession, StockItem, ProductionJob, ProductionQCLog,
     GateInwardReceipt, SupplierDebitNote, SupplierTaxInvoice, SupplierTaxInvoiceItem, SupplierDebitNoteItem,
-    StoreItemCategory, StoreItem, StoreItemRateHistory, ContractorPerson, StorePurchaseOrder, StorePurchaseOrderItem, StoreMaterialIn, StoreDailyIssue, StoreMaterialReturn, StoreItemStatus,
+    StoreItemCategory, StoreItem, StoreItemRateHistory, ContractorPerson, StorePurchaseOrder, StorePurchaseOrderItem, StoreMaterialIn, StoreDailyIssue, StoreMaterialReturn, StoreItemStatus, normalize_store_item_status,
     StoreRequisition, StoreStockAdjustment, StorePurchaseRequest, StorePurchaseRequestItem, StorePurchaseRequestItemStatus,
     Notification, AuditLog
 )
@@ -2923,6 +2923,19 @@ class StoreItemSerializer(serializers.ModelSerializer):
                 data['item_code'] = data['item_code'].strip()
             if isinstance(data.get('item_name'), str):
                 data['item_name'] = data['item_name'].strip()
+            if data.get('default_status') is not None:
+                raw_status = str(data.get('default_status')).strip().lower()
+                if raw_status in (
+                    StoreItemStatus.CHARGE,
+                    StoreItemStatus.NON_CHARGE,
+                    'free',
+                    'non_charge',
+                    'noncharge',
+                    'non-chargeable',
+                    'non chargeable',
+                    'non_chargeable',
+                ):
+                    data['default_status'] = normalize_store_item_status(raw_status)
         return super().to_internal_value(data)
 
     def validate_item_code(self, value):
@@ -3213,7 +3226,7 @@ class StoreDailyIssueSerializer(serializers.ModelSerializer):
 
         # Enforce fixed rate and charge status from StoreItem master
         attrs['rate'] = Decimal(str(item.current_rate or item.base_rate or '0.00')).quantize(Decimal('0.01'))
-        attrs['status'] = item.default_status or StoreItemStatus.CHARGE
+        attrs['status'] = normalize_store_item_status(item.default_status)
 
         qty = attrs.get('qty')
         rate_val = attrs.get('rate', Decimal('0.00'))

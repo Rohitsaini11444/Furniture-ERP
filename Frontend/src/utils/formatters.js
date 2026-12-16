@@ -202,3 +202,48 @@ export function getPiAllocationState({ remaining = 0, allocated = 0, total = 0 }
   }
   return { key: 'unassigned', ...ALLOCATION_STATUS_STYLES.unassigned };
 }
+
+const NON_CHARGEABLE_STATUSES = new Set([
+  'non-charge',
+  'free',
+  'non_charge',
+  'noncharge',
+  'non-chargeable',
+  'non chargeable',
+  'non_chargeable',
+]);
+
+/**
+ * Normalize backend/legacy store chargeability values ('charge', 'non-charge', 'free', etc.)
+ * to canonical StoreItemStatus values ('charge' | 'non-charge').
+ */
+export function normalizeStoreChargeStatus(status) {
+  const normalized = String(status || '').trim().toLowerCase();
+  if (
+    NON_CHARGEABLE_STATUSES.has(normalized) ||
+    normalized.startsWith('non-') ||
+    normalized.startsWith('non ')
+  ) {
+    return 'non-charge';
+  }
+  return 'charge';
+}
+
+export function isStoreChargeable(status) {
+  return normalizeStoreChargeStatus(status) === 'charge';
+}
+
+export function getStoreChargeStatusDisplay(status) {
+  const chargeable = isStoreChargeable(status);
+  return {
+    value: chargeable ? 'charge' : 'non-charge',
+    isChargeable: chargeable,
+    label: chargeable ? 'Chargeable' : 'Non-Chargeable',
+    shortDetail: chargeable ? 'Debit' : 'Free / Store',
+    modalLabel: chargeable ? 'Chargeable (Debit)' : 'Non-Chargeable (Free / Company)',
+    bg: chargeable ? '#fff7ed' : '#f0fdf4',
+    color: chargeable ? '#c2410c' : '#15803d',
+    border: chargeable ? '#fed7aa' : '#bbf7d0',
+  };
+}
+

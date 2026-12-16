@@ -3,6 +3,7 @@ import {
   X, Warehouse, DollarSign, Tag, Weight, AlertTriangle, CheckCircle,
   Package, Edit3, Image as ImageIcon, Maximize2, ShieldAlert, Trash2
 } from 'lucide-react';
+import { isStoreChargeable } from '../utils/formatters';
 
 export default function StoreItemDetailModal({ isOpen, onClose, item, onEdit, onDelete }) {
   const [isZoomed, setIsZoomed] = useState(false);
@@ -279,14 +280,14 @@ export default function StoreItemDetailModal({ isOpen, onClose, item, onEdit, on
                       display: 'flex',
                       alignItems: 'center',
                       gap: '0.5rem',
-                      backgroundColor: item.default_status === 'charge' ? '#fefce8' : '#f0fdf4',
-                      color: item.default_status === 'charge' ? '#a16207' : '#15803d',
-                      border: `1px solid ${item.default_status === 'charge' ? '#fef08a' : '#bbf7d0'}`,
+                      backgroundColor: isStoreChargeable(item.default_status) ? '#fefce8' : '#f0fdf4',
+                      color: isStoreChargeable(item.default_status) ? '#a16207' : '#15803d',
+                      border: `1px solid ${isStoreChargeable(item.default_status) ? '#fef08a' : '#bbf7d0'}`,
                     }}
                   >
                     <CheckCircle size={15} style={{ flexShrink: 0 }} />
                     <span>
-                      Issue Type: {item.default_status === 'charge' ? 'Chargeable (Contractor Debit)' : 'Free (Company Expense)'}
+                      Issue Type: {isStoreChargeable(item.default_status) ? 'Chargeable (Contractor Debit)' : 'Free (Company Expense)'}
                     </span>
                   </div>
 

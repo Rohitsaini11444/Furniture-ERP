@@ -9,6 +9,11 @@ import SearchableSelect from '../components/SearchableSelect';
 import { FormSkeleton } from '../components/TableSkeleton';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { UnsavedChangesModal } from '../components/UnsavedChangesModal';
+import {
+  getStoreChargeStatusDisplay,
+  isStoreChargeable,
+  normalizeStoreChargeStatus,
+} from '../utils/formatters';
 
 const createEmptyIssueRow = (defaultUnit = 'pcs') => ({
   id: `row-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
@@ -16,7 +21,7 @@ const createEmptyIssueRow = (defaultUnit = 'pcs') => ({
   qty: '',
   unit: defaultUnit,
   rate: '',
-  status: 'charge', // 'charge' (Chargeable) or 'free' (Non-Chargeable)
+  status: 'charge', // 'charge' (Chargeable) or 'non-charge' (Non-Chargeable / Free)
   total_amount: '',
   remark: ''
 });
@@ -131,14 +136,20 @@ export default function StoreDailyIssuePage() {
               qty: d.qty || '',
               unit: d.unit || 'pcs',
               rate: d.rate || '',
-              status: d.status || 'charge',
+              status: normalizeStoreChargeStatus(d.status),
               total_amount: (!isNaN(parseFloat(d.qty)) && !isNaN(parseFloat(d.rate))) ? (parseFloat(d.qty) * parseFloat(d.rate)).toFixed(2) : '',
               remark: ''
             }
           ]
         });
       } else {
-        setFormData(d);
+        setFormData({
+          ...d,
+          items: d.items.map(r => ({
+            ...r,
+            status: normalizeStoreChargeStatus(r.status)
+          }))
+        });
       }
       setIsDirty(true);
       if (location.state.draftId) {
@@ -164,6 +175,38 @@ export default function StoreDailyIssuePage() {
       });
       const unitItems = res.data.results || res.data || [];
       setItems(unitItems);
+      setFormData(prev => {
+        let changed = false;
+        const syncedItems = prev.items.map(row => {
+          if (!row.item) return row;
+          const matched = unitItems.find(i => String(i.id) === String(row.item));
+          if (!matched) return row;
+          const nextUnit = matched.unit || row.unit || 'pcs';
+          const nextRate = matched.current_rate || matched.base_rate || '';
+          const nextStatus = normalizeStoreChargeStatus(matched.default_status);
+          const q = parseFloat(row.qty) || 0;
+          const r = parseFloat(nextRate) || 0;
+          const hasQty = (row.qty !== '' && row.qty !== null && row.qty !== undefined) || q > 0;
+          const nextTotal = hasQty ? (q * r).toFixed(2) : row.total_amount;
+          if (
+            nextUnit !== row.unit ||
+            String(nextRate) !== String(row.rate) ||
+            nextStatus !== row.status ||
+            nextTotal !== row.total_amount
+          ) {
+            changed = true;
+            return {
+              ...row,
+              unit: nextUnit,
+              rate: nextRate,
+              status: nextStatus,
+              total_amount: nextTotal
+            };
+          }
+          return row;
+        });
+        return changed ? { ...prev, items: syncedItems } : prev;
+      });
     } catch (err) {
       console.error('Failed to load items for unit:', err);
       setItems([]);
@@ -337,7 +380,7 @@ export default function StoreDailyIssuePage() {
       if (itemObj) {
         target.unit = itemObj.unit || 'pcs';
         target.rate = itemObj.current_rate || itemObj.base_rate || '';
-        target.status = itemObj.default_status || 'charge';
+        target.status = normalizeStoreChargeStatus(itemObj.default_status);
 
         const q = parseFloat(target.qty) || 0;
         const r = parseFloat(target.rate) || 0;
@@ -345,6 +388,7 @@ export default function StoreDailyIssuePage() {
       } else {
         target.unit = 'pcs';
         target.rate = '';
+        target.status = 'charge';
         target.total_amount = '';
       }
 
@@ -387,7 +431,7 @@ export default function StoreDailyIssuePage() {
       totalQty += q;
       grandTotal += amt;
 
-      if (row.status === 'charge') {
+      if (isStoreChargeable(row.status)) {
         totalChargeable += amt;
       } else {
         totalNonChargeable += amt;
@@ -515,7 +559,7 @@ export default function StoreDailyIssuePage() {
         qty: parseFloat(r.qty),
         unit: r.unit || 'pcs',
         rate: parseFloat(r.rate || 0),
-        status: r.status || 'charge',
+        status: normalizeStoreChargeStatus(r.status),
         remark: r.remark || ''
       }))
     };
@@ -968,7 +1012,7 @@ export default function StoreDailyIssuePage() {
                       <th style={{ minWidth: '360px', padding: '0.75rem 0.75rem', textAlign: 'left', fontWeight: 700, fontSize: '0.8rem' }}>Store Item *</th>
                       <th style={{ width: '130px', padding: '0.75rem 0.75rem', textAlign: 'left', fontWeight: 700, fontSize: '0.8rem' }}>Issue Qty *</th>
                       <th style={{ width: '80px', padding: '0.75rem 0.5rem', textAlign: 'center', fontWeight: 700, fontSize: '0.8rem' }}>Unit</th>
-                      <th style={{ width: '130px', padding: '0.75rem 0.75rem', textAlign: 'left', fontWeight: 700, fontSize: '0.8rem' }}>Charge Status</th>
+                      <th style={{ width: '140px', padding: '0.75rem 0.75rem', textAlign: 'left', fontWeight: 700, fontSize: '0.8rem' }}>Charge Status</th>
                       <th style={{ width: '110px', padding: '0.75rem 0.75rem', textAlign: 'left', fontWeight: 700, fontSize: '0.8rem' }}>Rate (₹)</th>
                       <th style={{ width: '140px', padding: '0.75rem 0.75rem', textAlign: 'right', fontWeight: 700, fontSize: '0.8rem' }}>Line Total (₹)</th>
                       <th style={{ width: '50px', padding: '0.75rem 0.5rem', textAlign: 'center', fontWeight: 700, fontSize: '0.8rem' }}>Act</th>
@@ -979,6 +1023,7 @@ export default function StoreDailyIssuePage() {
                       const rowErr = formErrors.rowErrors?.[idx] || {};
                       const selectedItemObj = items.find(i => String(i.id) === String(row.item));
                       const unitBal = selectedItemObj ? (selectedItemObj.unit_balance_stock_qty !== undefined ? selectedItemObj.unit_balance_stock_qty : (selectedItemObj.balance_stock_qty || 0)) : null;
+                      const chargeMeta = getStoreChargeStatusDisplay(row.status);
 
                       return (
                         <tr key={row.id || idx} className="item-row" style={{ borderBottom: '1px solid #f1f5f9' }}>
@@ -1078,13 +1123,15 @@ export default function StoreDailyIssuePage() {
                               display: 'inline-block',
                               padding: '3px 8px',
                               borderRadius: '6px',
-                              backgroundColor: '#f1f5f9',
-                              color: '#475569',
+                              backgroundColor: row.item ? chargeMeta.bg : '#f1f5f9',
+                              color: row.item ? chargeMeta.color : '#64748b',
+                              border: `1px solid ${row.item ? chargeMeta.border : '#e2e8f0'}`,
                               fontWeight: 700,
-                              fontSize: '0.75rem',
-                              textTransform: 'uppercase'
+                              fontSize: '0.72rem',
+                              textTransform: 'uppercase',
+                              whiteSpace: 'nowrap'
                             }}>
-                              {row.status === 'free' ? 'Free' : 'Chargeable'}
+                              {row.item ? chargeMeta.label : '—'}
                             </span>
                           </td>
 
@@ -1109,11 +1156,11 @@ export default function StoreDailyIssuePage() {
                           <td style={{ textAlign: 'right', padding: '0.65rem 0.75rem', fontWeight: 800, fontSize: '0.9rem' }}>
                             {row.total_amount ? (
                               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-                                <span style={{ color: row.status === 'charge' ? '#ea580c' : '#166534' }}>
+                                <span style={{ color: chargeMeta.isChargeable ? '#ea580c' : '#166534' }}>
                                   ₹ {Number(row.total_amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                 </span>
-                                <span style={{ fontSize: '0.68rem', color: row.status === 'charge' ? '#9a3412' : '#166534' }}>
-                                  {row.status === 'charge' ? 'Debit' : 'Free / Store'}
+                                <span style={{ fontSize: '0.68rem', color: chargeMeta.isChargeable ? '#9a3412' : '#166534' }}>
+                                  {chargeMeta.shortDetail}
                                 </span>
                               </div>
                             ) : (

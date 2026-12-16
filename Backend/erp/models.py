@@ -1269,6 +1269,22 @@ class StoreItemStatus(models.TextChoices):
     NON_CHARGE = 'non-charge', 'Non-Chargeable'
 
 
+def normalize_store_item_status(raw_status):
+    """Map canonical and legacy store chargeability values to StoreItemStatus."""
+    val = str(raw_status or '').strip().lower()
+    if val in (
+        StoreItemStatus.NON_CHARGE,
+        'free',
+        'non_charge',
+        'noncharge',
+        'non-chargeable',
+        'non chargeable',
+        'non_chargeable',
+    ) or val.startswith(('non-', 'non ')):
+        return StoreItemStatus.NON_CHARGE
+    return StoreItemStatus.CHARGE
+
+
 class StoreItem(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     item_code = models.CharField(max_length=50, unique=True, verbose_name="Item Code")
@@ -1914,6 +1930,7 @@ class StoreDailyIssue(models.Model):
             self.rate = self.item.current_rate or self.item.base_rate or Decimal('0.00')
         if (not self.status or self.status == '') and self.item:
             self.status = self.item.default_status or StoreItemStatus.CHARGE
+        self.status = normalize_store_item_status(self.status)
         self.rate = Decimal(str(self.rate or '0.00')).quantize(Decimal('0.01'))
         self.qty = Decimal(str(self.qty or '0.000')).quantize(Decimal('0.001'))
 
@@ -1979,6 +1996,7 @@ class StoreMaterialReturn(models.Model):
             self.rate = self.item.current_rate or self.item.base_rate or Decimal('0.00')
         if (not self.status or self.status == '') and self.item:
             self.status = self.item.default_status or StoreItemStatus.CHARGE
+        self.status = normalize_store_item_status(self.status)
         self.rate = Decimal(str(self.rate or '0.00')).quantize(Decimal('0.01'))
         self.qty = Decimal(str(self.qty or '0.000')).quantize(Decimal('0.001'))
 

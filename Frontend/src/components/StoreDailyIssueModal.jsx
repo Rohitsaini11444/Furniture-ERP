@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, ArrowUpRight, Save, AlertCircle, UserCheck, ShieldAlert } from 'lucide-react';
 import api from '../api/axios';
+import { getStoreChargeStatusDisplay, normalizeStoreChargeStatus } from '../utils/formatters';
 
 export default function StoreDailyIssueModal({ isOpen, onClose, items, contractors, persons, units, onSuccess }) {
   const [formData, setFormData] = useState({
@@ -50,7 +51,7 @@ export default function StoreDailyIssueModal({ isOpen, onClose, items, contracto
           item: list[0].id,
           unit: list[0].unit,
           rate: list[0].current_rate || list[0].base_rate || '',
-          status: list[0].default_status || 'charge'
+          status: normalizeStoreChargeStatus(list[0].default_status)
         }));
       } else {
         setSelectedItemObj(null);
@@ -163,7 +164,7 @@ export default function StoreDailyIssueModal({ isOpen, onClose, items, contracto
         item: found.id,
         unit: found.unit,
         rate: found.current_rate || found.base_rate || '',
-        status: found.default_status || 'charge'
+        status: normalizeStoreChargeStatus(found.default_status)
       }));
     } else {
       setFormData(prev => ({ ...prev, item: itemId }));
@@ -199,7 +200,10 @@ export default function StoreDailyIssueModal({ isOpen, onClose, items, contracto
     }
 
     try {
-      await api.post('/store/daily-issues/', formData);
+      await api.post('/store/daily-issues/', {
+        ...formData,
+        status: normalizeStoreChargeStatus(formData.status),
+      });
       onSuccess();
       onClose();
     } catch (err) {
@@ -471,20 +475,27 @@ export default function StoreDailyIssueModal({ isOpen, onClose, items, contracto
               <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
                 Chargeability Status
               </label>
-              <input
-                type="text"
-                value={formData.status === 'free' ? 'Free (Company)' : 'Chargeable (Debit)'}
-                readOnly
-                style={{
-                  width: '100%',
-                  padding: '0.65rem',
-                  borderRadius: '8px',
-                  border: '1px solid #cbd5e1',
-                  backgroundColor: '#f1f5f9',
-                  color: '#475569',
-                  fontWeight: 600
-                }}
-              />
+              {(() => {
+                const chargeMeta = getStoreChargeStatusDisplay(formData.status);
+                const hasItem = Boolean(formData.item);
+                return (
+                  <input
+                    type="text"
+                    value={hasItem ? chargeMeta.modalLabel : ''}
+                    placeholder="Select an item"
+                    readOnly
+                    style={{
+                      width: '100%',
+                      padding: '0.65rem',
+                      borderRadius: '8px',
+                      border: `1px solid ${hasItem ? chargeMeta.border : '#cbd5e1'}`,
+                      backgroundColor: hasItem ? chargeMeta.bg : '#f1f5f9',
+                      color: hasItem ? chargeMeta.color : '#475569',
+                      fontWeight: 600
+                    }}
+                  />
+                );
+              })()}
             </div>
           </div>
 

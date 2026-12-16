@@ -3,7 +3,7 @@ import { X, Warehouse, DollarSign, Image as ImageIcon, CheckCircle, AlertCircle,
 import api from '../api/axios';
 import CustomFileUpload from './CustomFileUpload';
 import StoreCategoryModal from './StoreCategoryModal';
-import { STORE_UNIT_OPTIONS, normalizeStoreUnit } from '../utils/formatters';
+import { STORE_UNIT_OPTIONS, normalizeStoreChargeStatus, normalizeStoreUnit } from '../utils/formatters';
 
 export default function StoreItemMasterModal({ isOpen, onClose, item, categories = [], onSuccess, onCategoryAdded }) {
   const isEditing = Boolean(item && item.id);
@@ -49,7 +49,7 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
         base_rate: bRate,
         current_rate: cRate,
         weight: item.weight || '',
-        default_status: item.default_status || 'charge',
+        default_status: normalizeStoreChargeStatus(item.default_status),
         reorder_level: item.reorder_level || '10.00',
         tally_item_name: item.tally_item_name || '',
         remark: item.remark || '',

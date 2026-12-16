@@ -54,7 +54,7 @@ from .models import (
     Notification, POExtensionLog, POSupplierHistory, PerformaInvoice,
     PerformaInvoiceItem, ProductionJob, ProductionQCLog, ProductionUnit,
     Sample, SampleImage, StockItem, StoreDailyIssue, StoreItem,
-    StoreItemCategory, StoreItemRateHistory, StoreItemStatus, StoreMaterialIn, StoreMaterialReturn,
+    StoreItemCategory, StoreItemRateHistory, StoreItemStatus, normalize_store_item_status, StoreMaterialIn, StoreMaterialReturn,
     StorePurchaseOrder, StorePurchaseOrderItem, Supplier, SupplierDebitNote,
     StoreRequisition, StoreStockAdjustment, StorePurchaseRequest, StorePurchaseRequestItem,
     StorePurchaseRequestUrgency, StorePurchaseRequestStatus, StorePurchaseRequestItemStatus,
@@ -6154,7 +6154,7 @@ class StoreItemViewSet(viewsets.ModelViewSet):
             ["IT102", "Sandpaper 120 Grit Sheet", "Abrasives & Sanding", "pcs", 12.50, 100.00, "charge", 0.05, "Waterproof silicon carbide paper"],
             ["IT103", "NC Clear Thinner 20L", "Chemicals & Thinners", "ltr", 110.00, 15.00, "charge", 18.0, "Fast drying lacquer thinner"],
             ["IT104", "Antique Brass Drop Handle 96mm", "Hardware & Fittings", "pcs", 45.00, 50.00, "charge", 0.12, "Cast brass vintage finish handle"],
-            ["IT105", "Masking Tape 2 inch Roll", "Packaging & Tapes", "roll", 35.00, 25.00, "free", 0.1, "General masking tape for polishing"]
+            ["IT105", "Masking Tape 2 inch Roll", "Packaging & Tapes", "roll", 35.00, 25.00, StoreItemStatus.NON_CHARGE, 0.1, "General masking tape for polishing"]
         ]
 
         for r in sample_rows:
@@ -6263,9 +6263,7 @@ class StoreItemViewSet(viewsets.ModelViewSet):
             except Exception:
                 reorder_level = Decimal('10.00')
 
-            default_status = str(r.get('default_status') or 'charge').strip().lower()
-            if default_status not in ['charge', 'free']:
-                default_status = 'charge'
+            default_status = normalize_store_item_status(r.get('default_status'))
 
             weight_val = None
             raw_w = r.get('weight') or r.get('weight_kg')
@@ -7552,7 +7550,7 @@ class StoreDailyIssueViewSet(viewsets.ModelViewSet):
                     "qty": 50,
                     "unit": "pcs",
                     "rate": 12.50,
-                    "status": "charge", // 'charge' or 'free'
+                    "status": "charge", // 'charge' or 'non-charge'
                     "remark": ""
                 }, ...
             ]
@@ -7675,12 +7673,8 @@ class StoreDailyIssueViewSet(viewsets.ModelViewSet):
                 if line_total >= Decimal('10000000000'):
                     r_err['qty'] = 'Total line amount exceeds allowable maximum limit (₹9,999,999,999.99).'
 
-            if s_item:
-                status_val = (s_item.default_status or 'charge').strip().lower()
-            else:
-                status_val = (row.get('status') or 'charge').strip().lower()
-            if status_val not in ['charge', 'free']:
-                status_val = 'charge'
+            raw_status = s_item.default_status if s_item else row.get('status')
+            status_val = normalize_store_item_status(raw_status)
 
             unit_val = (row.get('unit') or (s_item.unit if s_item else 'pcs')).strip() or 'pcs'
             row_remark = (row.get('remark') or '').strip()

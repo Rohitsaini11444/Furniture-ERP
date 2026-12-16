@@ -1320,6 +1320,34 @@ class StoreManagementEnhancementsTests(APITestCase):
         self.assertEqual(issues.count(), 2)
         self.assertEqual(len({i.voucher_no for i in issues}), 2)
 
+    def test_daily_issue_preserves_non_charge_default_status(self):
+        self.client.force_authenticate(user=self.admin)
+        patch_res = self.client.patch(
+            f"/api/store/items/{self.item.id}/",
+            {'default_status': StoreItemStatus.NON_CHARGE},
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['default_status'], StoreItemStatus.NON_CHARGE)
+
+        self.client.force_authenticate(user=self.store_manager)
+        url = reverse('store-daily-issue-bulk-issue')
+        payload = {
+            'issue_date': '2026-12-10',
+            'month_year': 'Dec-26',
+            'contractor': str(self.contractor.id),
+            'production_unit': str(self.unit.id),
+            'items': [
+                {'item': str(self.item.id), 'qty': 4, 'unit': 'pcs', 'rate': 28, 'status': 'non-charge'},
+            ],
+        }
+        res = self.client.post(url, payload, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        issue = StoreDailyIssue.objects.get(voucher_no=res.data['voucher_no'])
+        self.assertEqual(issue.status, StoreItemStatus.NON_CHARGE)
+        self.assertEqual(issue.chargeable_total, Decimal('0.00'))
+        self.assertEqual(issue.non_chargeable_total, Decimal('112.00'))
+
     def test_contractor_monthly_summary_matrix_and_exports(self):
         """
         Verify:

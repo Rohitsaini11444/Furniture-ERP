@@ -32,6 +32,7 @@ import ContractorManagerModal from '../components/ContractorManagerModal';
 import StoreTallyExportModal from '../components/StoreTallyExportModal';
 import StorePurchaseRequestModal from '../components/StorePurchaseRequestModal';
 import StoreMaterialInFilterBar, { MaterialInSummaryBadges } from '../components/StoreMaterialInFilterBar';
+import { isStoreChargeable, normalizeStoreChargeStatus } from '../utils/formatters';
 
 const getStoreImageUrl = (img) => {
   if (!img) return null;
@@ -944,7 +945,7 @@ export default function StoreManagement() {
           unit: d.data?.unit || 'pcs',
           base_rate: d.data?.base_rate || d.data?.current_rate || 0,
           current_rate: d.data?.current_rate || d.data?.base_rate || 0,
-          default_status: d.data?.default_status || 'charge',
+          default_status: normalizeStoreChargeStatus(d.data?.default_status),
         }));
     }
     return paginatedItemMaster;
@@ -1047,12 +1048,12 @@ export default function StoreManagement() {
             const unitObj = productionUnits.find(u => String(u.id) === String(d.data?.production_unit));
             const totalQty = d.data.items.reduce((sum, it) => sum + (parseFloat(it.qty) || 0), 0);
             const totalChargeable = d.data.items.reduce((sum, it) => {
-              const isCh = (it.status || 'charge') === 'charge';
+              const isCh = isStoreChargeable(it.status);
               const amt = (parseFloat(it.qty) || 0) * (parseFloat(it.rate) || 0);
               return isCh ? sum + amt : sum;
             }, 0);
             const totalNonChargeable = d.data.items.reduce((sum, it) => {
-              const isCh = (it.status || 'charge') === 'charge';
+              const isCh = isStoreChargeable(it.status);
               const amt = (parseFloat(it.qty) || 0) * (parseFloat(it.rate) || 0);
               return !isCh ? sum + amt : sum;
             }, 0);
@@ -1067,7 +1068,7 @@ export default function StoreManagement() {
               qty: totalQty,
               unit: d.data.items.length > 1 ? 'items' : (d.data.items[0]?.unit || firstItemObj?.unit || 'pcs'),
               rate: d.data.items.length === 1 ? (d.data.items[0]?.rate || 0) : '—',
-              status: d.data.items.length > 1 ? 'Multiple' : (d.data.items[0]?.status || 'charge'),
+              status: d.data.items.length > 1 ? 'Multiple' : normalizeStoreChargeStatus(d.data.items[0]?.status),
               chargeable_total: totalChargeable,
               non_chargeable_total: totalNonChargeable,
               production_unit_name: unitObj?.name || '-',
@@ -1080,7 +1081,7 @@ export default function StoreManagement() {
           const qty = parseFloat(d.data?.qty || 0);
           const rate = parseFloat(d.data?.rate || 0);
           const totalVal = !isNaN(qty) && !isNaN(rate) ? (qty * rate) : 0;
-          const isCharge = (d.data?.status || 'charge') === 'charge';
+          const isCharge = isStoreChargeable(d.data?.status);
           return {
             id: d.id,
             isDraft: true,
@@ -1092,7 +1093,7 @@ export default function StoreManagement() {
             qty: d.data?.qty || 0,
             unit: d.data?.unit || itemObj?.unit || 'pcs',
             rate: d.data?.rate || 0,
-            status: d.data?.status || 'charge',
+            status: normalizeStoreChargeStatus(d.data?.status),
             chargeable_total: isCharge ? totalVal : 0,
             non_chargeable_total: !isCharge ? totalVal : 0,
             production_unit_name: unitObj?.name || '-',
@@ -2663,10 +2664,10 @@ export default function StoreManagement() {
                           borderRadius: '12px',
                           fontSize: '0.75rem',
                           fontWeight: 700,
-                          backgroundColor: item.default_status === 'charge' ? '#fff7ed' : '#f0fdf4',
-                          color: item.default_status === 'charge' ? '#c2410c' : '#16a34a'
+                          backgroundColor: isStoreChargeable(item.default_status) ? '#fff7ed' : '#f0fdf4',
+                          color: isStoreChargeable(item.default_status) ? '#c2410c' : '#16a34a'
                         }}>
-                          {item.default_status === 'charge' ? 'Chargeable' : 'Non-Chargeable'}
+                          {isStoreChargeable(item.default_status) ? 'Chargeable' : 'Non-Chargeable'}
                         </span>
                       )}
                     </td>
@@ -2768,10 +2769,10 @@ export default function StoreManagement() {
                       fontWeight: 700,
                       padding: '3px 8px',
                       borderRadius: '10px',
-                      backgroundColor: item.default_status === 'charge' ? '#fff7ed' : '#f0fdf4',
-                      color: item.default_status === 'charge' ? '#c2410c' : '#16a34a'
+                      backgroundColor: isStoreChargeable(item.default_status) ? '#fff7ed' : '#f0fdf4',
+                      color: isStoreChargeable(item.default_status) ? '#c2410c' : '#16a34a'
                     }}>
-                      {item.default_status === 'charge' ? 'Chargeable' : 'Non-Chargeable'}
+                      {isStoreChargeable(item.default_status) ? 'Chargeable' : 'Non-Chargeable'}
                     </span>
                   )}
                 </div>
@@ -3408,10 +3409,10 @@ export default function StoreManagement() {
                           borderRadius: '12px',
                           fontSize: '0.75rem',
                           fontWeight: 700,
-                          backgroundColor: row.status === 'charge' ? '#fff7ed' : '#f0fdf4',
-                          color: row.status === 'charge' ? '#c2410c' : '#16a34a'
+                          backgroundColor: isStoreChargeable(row.status) ? '#fff7ed' : '#f0fdf4',
+                          color: isStoreChargeable(row.status) ? '#c2410c' : '#16a34a'
                         }}>
-                          {row.status === 'charge' ? 'Chargeable' : 'Non-Chargeable'}
+                          {isStoreChargeable(row.status) ? 'Chargeable' : 'Non-Chargeable'}
                         </span>
                       )}
                     </td>
@@ -3505,10 +3506,10 @@ export default function StoreManagement() {
                       fontWeight: 700,
                       padding: '2px 8px',
                       borderRadius: '10px',
-                      backgroundColor: row.status === 'charge' ? '#fff7ed' : '#f0fdf4',
-                      color: row.status === 'charge' ? '#c2410c' : '#16a34a'
+                      backgroundColor: isStoreChargeable(row.status) ? '#fff7ed' : '#f0fdf4',
+                      color: isStoreChargeable(row.status) ? '#c2410c' : '#16a34a'
                     }}>
-                      {row.status === 'charge' ? 'Chargeable' : 'Non-Chargeable'}
+                      {isStoreChargeable(row.status) ? 'Chargeable' : 'Non-Chargeable'}
                     </span>
                   )}
                 </div>
@@ -3532,7 +3533,7 @@ export default function StoreManagement() {
                   <div style={{ textAlign: 'right' }}>
                     <span style={{ fontSize: '0.7rem', color: '#9a3412', fontWeight: 600 }}>Total Value</span>
                     <div style={{ fontSize: '1rem', fontWeight: 800, color: '#c2410c' }}>
-                      ₹ {parseFloat(row.status === 'charge' ? row.chargeable_total : row.non_chargeable_total).toFixed(2)}
+                      ₹ {parseFloat(isStoreChargeable(row.status) ? row.chargeable_total : row.non_chargeable_total).toFixed(2)}
                     </div>
                   </div>
                 </div>

@@ -11,7 +11,7 @@ import StoreCategoryModal from '../components/StoreCategoryModal';
 import { FormSkeleton } from '../components/TableSkeleton';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { UnsavedChangesModal } from '../components/UnsavedChangesModal';
-import { STORE_UNIT_OPTIONS, normalizeStoreUnit } from '../utils/formatters';
+import { STORE_UNIT_OPTIONS, normalizeStoreChargeStatus, normalizeStoreUnit } from '../utils/formatters';
 
 export default function StoreItemMasterPage() {
   const navigate = useNavigate();
@@ -134,7 +134,7 @@ export default function StoreItemMasterPage() {
             base_rate: bRate,
             current_rate: cRate,
             weight: item.weight || '',
-            default_status: item.default_status || 'charge',
+            default_status: normalizeStoreChargeStatus(item.default_status),
             reorder_level: item.reorder_level || '10.00',
             tally_item_name: item.tally_item_name || '',
             remark: item.remark || '',
@@ -933,7 +933,7 @@ export default function StoreItemMasterPage() {
                   }}
                 >
                   <option value="charge">Chargeable (Debit from Contractor Billing)</option>
-                  <option value="free">Free / Non-chargeable (Company Store Expense)</option>
+                  <option value="non-charge">Non-Chargeable (Free / Company Store Expense)</option>
                 </select>
               </div>
 
