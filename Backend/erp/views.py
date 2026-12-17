@@ -6445,10 +6445,8 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
     ordering = ['-inward_date', '-created_at']
 
     def get_permissions(self):
-        if self.action in ('create', 'update', 'partial_update', 'bulk_inward'):
+        if self.action in ('create', 'update', 'partial_update', 'bulk_inward', 'destroy'):
             return [IsAuthenticated(), IsStoreManager()]
-        if self.action == 'destroy':
-            return [IsAuthenticated(), IsAdmin()]
         return [IsAuthenticated()]
 
     def get_queryset(self):
@@ -6963,25 +6961,45 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
         }, status=status.HTTP_201_CREATED)
 
     def destroy(self, request, *args, **kwargs):
-        if request.user.role != 'admin':
-            return Response({'detail': 'Only Admin users are authorized to void or delete store material in vouchers.'}, status=status.HTTP_403_FORBIDDEN)
+        if not _can_void_store_voucher(request.user):
+            return Response(
+                {'detail': 'Only Admin or Store Manager users are authorized to void or delete store material in vouchers.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         instance = self.get_object()
         pr_item_id = instance.purchase_request_item_id
-        reason = request.data.get('reason') or request.query_params.get('reason') or 'Admin Void Voucher'
-        
-        log_audit_event(
-            user=request.user,
-            action=AuditAction.DELETE,
-            module_name='Store Management',
+        _log_store_voucher_void(
+            request=request,
             model_name='StoreMaterialIn',
             object_id=instance.id,
             object_repr=f"Voided Inward Voucher #{instance.voucher_no} ({instance.item.item_name})",
-            reason=reason,
-            request=request
         )
         response = super().destroy(request, *args, **kwargs)
         _sync_purchase_request_items([pr_item_id])
         return response
+
+
+def _can_void_store_voucher(user):
+    return bool(
+        user and user.is_authenticated and (
+            user.role in ('admin', 'store_manager') or user.is_superuser or user.is_staff
+        )
+    )
+
+
+def _log_store_voucher_void(request, *, model_name, object_id, object_repr):
+    default_reason = 'Store Manager Void Voucher' if getattr(request.user, 'role', None) == 'store_manager' else 'Admin Void Voucher'
+    reason = request.data.get('reason') or request.query_params.get('reason') or default_reason
+    log_audit_event(
+        user=request.user,
+        action=AuditAction.DELETE,
+        module_name='Store Management',
+        model_name=model_name,
+        object_id=object_id,
+        object_repr=object_repr,
+        reason=reason,
+        request=request,
+    )
 
 
 def get_store_notification_recipients():
@@ -7461,6 +7479,11 @@ class StoreDailyIssueViewSet(viewsets.ModelViewSet):
     serializer_class = StoreDailyIssueSerializer
     permission_classes = [IsAuthenticated]
 
+    def get_permissions(self):
+        if self.action == 'destroy':
+            return [IsAuthenticated(), IsStoreManager()]
+        return [IsAuthenticated()]
+
     def get_queryset(self):
         qs = StoreDailyIssue.objects.select_related('item', 'contractor', 'issued_by', 'production_unit').all().order_by('-issue_date', '-created_at')
         contractor_id = self.request.query_params.get('contractor')
@@ -7514,20 +7537,17 @@ class StoreDailyIssueViewSet(viewsets.ModelViewSet):
                 )
 
     def destroy(self, request, *args, **kwargs):
-        if request.user.role != 'admin':
-            return Response({'detail': 'Only Admin users are authorized to void or delete store daily issue vouchers.'}, status=status.HTTP_403_FORBIDDEN)
+        if not _can_void_store_voucher(request.user):
+            return Response(
+                {'detail': 'Only Admin or Store Manager users are authorized to void or delete store daily issue vouchers.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         instance = self.get_object()
-        reason = request.data.get('reason') or request.query_params.get('reason') or 'Admin Void Voucher'
-        
-        log_audit_event(
-            user=request.user,
-            action=AuditAction.DELETE,
-            module_name='Store Management',
+        _log_store_voucher_void(
+            request=request,
             model_name='StoreDailyIssue',
             object_id=instance.id,
             object_repr=f"Voided Outward Issue Voucher #{instance.voucher_no} ({instance.item.item_name})",
-            reason=reason,
-            request=request
         )
         return super().destroy(request, *args, **kwargs)
 

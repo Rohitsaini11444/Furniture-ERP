@@ -89,6 +89,9 @@ export default function StoreManagement() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
+  const canVoidVouchers = ['admin', 'store_manager'].includes(user?.role);
+  const voidControlsHeader = user?.role === 'store_manager' ? 'Void Controls' : 'Admin Controls';
+  const voidAuditTrailLabel = user?.role === 'store_manager' ? 'Store Manager Audit Trail' : 'Admin Audit Trail';
   const [activeTab, setActiveTab] = useState('stock-summary'); // 'stock-summary' | 'item-master' | 'material-in' | 'daily-issue' | 'requisitions' | 'adjustments' | 'contractors' | 'billing' | 'factory-units'
 
   // Pagination states (20 entries per page)
@@ -569,14 +572,17 @@ export default function StoreManagement() {
     }
   }, [modalOptionsLoaded, itemsList.length]);
 
-  // Admin Void Voucher Handler
+  // Void Voucher Handler (Admin & Store Manager)
   const handleVoidVoucher = async (endpoint, id, voucherNo) => {
-    if (user?.role !== 'admin') {
-      alert('Only Admin users are authorized to void or delete store vouchers.');
+    if (!canVoidVouchers) {
+      alert('Only Admin or Store Manager users are authorized to void or delete store vouchers.');
       return;
     }
 
-    const reason = window.prompt(`[ADMIN VOID CONTROL] Enter audit reason for voiding Voucher #${voucherNo}:`, 'Admin Audit Reversal');
+    const isStoreManager = user?.role === 'store_manager';
+    const promptPrefix = isStoreManager ? '[STORE MANAGER VOID CONTROL]' : '[ADMIN VOID CONTROL]';
+    const defaultReason = isStoreManager ? 'Store Manager Audit Reversal' : 'Admin Audit Reversal';
+    const reason = window.prompt(`${promptPrefix} Enter audit reason for voiding Voucher #${voucherNo}:`, defaultReason);
     if (reason === null) return;
 
     try {
@@ -1998,7 +2004,7 @@ export default function StoreManagement() {
           }}
         >
           <Layers size={14} />
-          <span>Stock Summary (Excel Sheet 1)</span>
+          <span>Stock Summary</span>
         </button>
 
         <button
@@ -2023,7 +2029,7 @@ export default function StoreManagement() {
           }}
         >
           <Tag size={14} />
-          <span>Item Master & Rate Comparison (Sheet 5)</span>
+          <span>Item Master & Rate Comparison</span>
         </button>
 
         <button
@@ -2048,7 +2054,7 @@ export default function StoreManagement() {
           }}
         >
           <ArrowDownRight size={14} />
-          <span>Material In (Sheet 4)</span>
+          <span>Material In</span>
         </button>
 
         <button
@@ -2073,7 +2079,7 @@ export default function StoreManagement() {
           }}
         >
           <ArrowUpRight size={14} />
-          <span>Daily Issue Entry (Sheet 2)</span>
+          <span>Daily Issue Entry</span>
         </button>
 
         <button
@@ -2123,7 +2129,7 @@ export default function StoreManagement() {
           }}
         >
           <ShoppingCart size={14} />
-          <span>Purchase Requests (Tally)</span>
+          <span>Purchase Requests</span>
         </button>
 
         <button
@@ -2148,7 +2154,7 @@ export default function StoreManagement() {
           }}
         >
           <FileText size={14} />
-          <span>Material Requisitions (MRN)</span>
+          <span>Material Requisitions</span>
         </button>
 
         <button
@@ -2198,7 +2204,7 @@ export default function StoreManagement() {
           }}
         >
           <Users size={14} />
-          <span>Contractors & Supervisors (Sheet 3)</span>
+          <span>Contractors & Supervisors</span>
         </button>
 
         <button
@@ -2903,21 +2909,6 @@ export default function StoreManagement() {
                 <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800, color: '#14532d' }}>
                   Material Inward Receipts Log
                 </h3>
-                <span
-                  style={{
-                    fontSize: '0.68rem',
-                    fontWeight: 800,
-                    padding: '2px 7px',
-                    borderRadius: '999px',
-                    backgroundColor: '#dcfce7',
-                    border: '1px solid #86efac',
-                    color: '#166534',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.03em',
-                  }}
-                >
-                  Sheet 4
-                </span>
               </div>
               {orderMaterialIn !== 'draft' && (
                 <MaterialInSummaryBadges
@@ -2995,18 +2986,18 @@ export default function StoreManagement() {
                       <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#0f172a' }}>Actions</th>
                     </>
                   ) : (
-                    user?.role === 'admin' && (
-                      <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#0f172a' }}>Admin Controls</th>
+                    canVoidVouchers && (
+                      <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#0f172a' }}>{voidControlsHeader}</th>
                     )
                   )}
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
-                  <TableSkeleton rows={8} cols={orderMaterialIn === 'draft' ? 14 : (user?.role === 'admin' ? 13 : 12)} />
+                  <TableSkeleton rows={8} cols={orderMaterialIn === 'draft' ? 14 : (canVoidVouchers ? 13 : 12)} />
                 ) : displayMaterialIn.length === 0 ? (
                   <tr>
-                    <td colSpan={orderMaterialIn === 'draft' ? 14 : (user?.role === 'admin' ? 13 : 12)} style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b' }}>
+                    <td colSpan={orderMaterialIn === 'draft' ? 14 : (canVoidVouchers ? 13 : 12)} style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b' }}>
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.6rem' }}>
                         <span>
                           {orderMaterialIn === 'draft'
@@ -3131,11 +3122,11 @@ export default function StoreManagement() {
                         </td>
                       </>
                     ) : (
-                      user?.role === 'admin' && (
+                      canVoidVouchers && (
                         <td style={{ padding: '0.85rem 1rem', textAlign: 'center' }}>
                           <button
                             onClick={() => handleVoidVoucher('/store/material-in/', row.id, row.bill_no || row.id)}
-                            title="Void / Delete Inward Voucher (Admin Audit Trail)"
+                            title={`Void / Delete Inward Voucher (${voidAuditTrailLabel})`}
                             style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #fecaca', backgroundColor: '#fef2f2', color: '#dc2626', fontWeight: 600, fontSize: '0.75rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                           >
                             <Trash2 size={13} /> Void
@@ -3169,7 +3160,7 @@ export default function StoreManagement() {
                     <td style={{ padding: '0.7rem 1rem', textAlign: 'right', fontWeight: 800, color: '#0f172a', fontSize: '0.85rem' }}>
                       ₹ {Number(materialInSummaryData.summary.total_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
-                    <td colSpan={user?.role === 'admin' ? 2 : 1} />
+                    <td colSpan={canVoidVouchers ? 2 : 1} />
                   </tr>
                 </tfoot>
               )}
@@ -3258,7 +3249,7 @@ export default function StoreManagement() {
                     </button>
                   </div>
                 ) : (
-                  user?.role === 'admin' && (
+                  canVoidVouchers && (
                     <div style={{ marginTop: '0.65rem', textAlign: 'right' }}>
                       <button
                         onClick={() => handleVoidVoucher('/store/material-in/', row.id, row.bill_no || row.id)}
@@ -3288,7 +3279,7 @@ export default function StoreManagement() {
         <div style={{ backgroundColor: '#ffffff', borderRadius: '14px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
           <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
             <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700, color: '#0f172a' }}>
-              Daily Store Issue Entries (Outward Ledger - Excel Sheet 2)
+              Daily Store Issue Entries (Outward Ledger)
             </h3>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', flex: 1, justifyContent: 'flex-end' }}>
               <div className="store-search-wrap" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.35rem 0.75rem', maxWidth: '280px', flex: 1 }}>
@@ -3344,18 +3335,18 @@ export default function StoreManagement() {
                   {orderDailyIssue === 'draft' ? (
                     <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#9a3412' }}>Actions</th>
                   ) : (
-                    user?.role === 'admin' && (
-                      <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#9a3412' }}>Admin Controls</th>
+                    canVoidVouchers && (
+                      <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#9a3412' }}>{voidControlsHeader}</th>
                     )
                   )}
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
-                  <TableSkeleton rows={8} cols={orderDailyIssue === 'draft' ? 12 : (user?.role === 'admin' ? 12 : 11)} />
+                  <TableSkeleton rows={8} cols={orderDailyIssue === 'draft' ? 12 : (canVoidVouchers ? 12 : 11)} />
                 ) : displayDailyIssues.length === 0 ? (
                   <tr>
-                    <td colSpan={orderDailyIssue === 'draft' ? 12 : (user?.role === 'admin' ? 12 : 11)} style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
+                    <td colSpan={orderDailyIssue === 'draft' ? 12 : (canVoidVouchers ? 12 : 11)} style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
                       {orderDailyIssue === 'draft' ? 'No daily issue drafts saved.' : 'No daily store issue records found.'}
                     </td>
                   </tr>
@@ -3451,11 +3442,11 @@ export default function StoreManagement() {
                         </div>
                       </td>
                     ) : (
-                      user?.role === 'admin' && (
+                      canVoidVouchers && (
                         <td style={{ padding: '0.85rem 1rem', textAlign: 'center' }}>
                           <button
                             onClick={() => handleVoidVoucher('/store/daily-issues/', row.id, row.voucher_no)}
-                            title="Void / Delete Daily Issue Voucher (Admin Audit Trail)"
+                            title={`Void / Delete Daily Issue Voucher (${voidAuditTrailLabel})`}
                             style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #fecaca', backgroundColor: '#fef2f2', color: '#dc2626', fontWeight: 600, fontSize: '0.75rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                           >
                             <Trash2 size={13} /> Void
@@ -3562,7 +3553,7 @@ export default function StoreManagement() {
                     </button>
                   </div>
                 ) : (
-                  user?.role === 'admin' && (
+                  canVoidVouchers && (
                     <div style={{ marginTop: '0.65rem', textAlign: 'right' }}>
                       <button
                         onClick={() => handleVoidVoucher('/store/daily-issues/', row.id, row.voucher_no)}
@@ -4191,7 +4182,7 @@ export default function StoreManagement() {
           <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
             <div>
               <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700, color: '#0f172a' }}>
-                Contractors & Supervisors Management (Sheet 3)
+                Contractors & Supervisors Management
               </h3>
               <p style={{ margin: '2px 0 0 0', fontSize: '0.78rem', color: '#64748b' }}>
                 Manage factory contractors, delegates, and manufacturing stage supervisors

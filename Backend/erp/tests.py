@@ -8,7 +8,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from erp.models import (
-    User, ProductionUnit, StoreItem, StoreItemCategory, StoreItemStatus,
+    AuditLog, User, ProductionUnit, StoreItem, StoreItemCategory, StoreItemStatus,
     StoreDailyIssue, StoreMaterialReturn, StoreMaterialIn, Supplier, RoleChoices
 )
 
@@ -1347,6 +1347,68 @@ class StoreManagementEnhancementsTests(APITestCase):
         self.assertEqual(issue.status, StoreItemStatus.NON_CHARGE)
         self.assertEqual(issue.chargeable_total, Decimal('0.00'))
         self.assertEqual(issue.non_chargeable_total, Decimal('112.00'))
+
+    def test_store_manager_can_void_vouchers_with_audit_trail_and_others_forbidden(self):
+        extra_inw = StoreMaterialIn.objects.create(
+            voucher_no='INW-VOID-002',
+            bill_no='BILL-VOID-002',
+            inward_date='2026-12-11',
+            supplier=self.supplier,
+            item=self.item,
+            qty=Decimal('25.000'),
+            unit='pcs',
+            bill_rate=Decimal('28.00'),
+            total_amount=Decimal('700.00'),
+            production_unit=self.unit,
+            received_by=self.store_manager,
+        )
+        issue = StoreDailyIssue.objects.create(
+            voucher_no='VCH-VOID-001',
+            issue_date='2026-12-11',
+            contractor=self.contractor,
+            item=self.item,
+            qty=Decimal('10.000'),
+            unit='pcs',
+            rate=Decimal('28.00'),
+            status=StoreItemStatus.CHARGE,
+            production_unit=self.unit,
+            issued_by=self.store_manager,
+        )
+
+        # Supervisor & Contractor cannot void either voucher type
+        for unauthorized in (self.supervisor, self.contractor):
+            self.client.force_authenticate(user=unauthorized)
+            inw_forb = self.client.delete(f'/api/store/material-in/{extra_inw.id}/', {'reason': 'Attempt'}, format='json')
+            iss_forb = self.client.delete(f'/api/store/daily-issues/{issue.id}/', {'reason': 'Attempt'}, format='json')
+            self.assertEqual(inw_forb.status_code, status.HTTP_403_FORBIDDEN)
+            self.assertEqual(iss_forb.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Store Manager can void Daily Issue voucher -> audit log recorded + stock restored
+        self.client.force_authenticate(user=self.store_manager)
+        iss_void = self.client.delete(
+            f'/api/store/daily-issues/{issue.id}/',
+            {'reason': 'Wrong contractor selection'},
+            format='json',
+        )
+        self.assertEqual(iss_void.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(StoreDailyIssue.objects.filter(id=issue.id).exists())
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.balance_stock_qty, Decimal('125.000'))
+        iss_audit = AuditLog.objects.filter(model_name='StoreDailyIssue', object_id=str(issue.id)).first()
+        self.assertIsNotNone(iss_audit)
+        self.assertEqual(iss_audit.user_role, RoleChoices.STORE_MANAGER)
+        self.assertEqual(iss_audit.reason, 'Wrong contractor selection')
+
+        # Store Manager can void Material In voucher -> audit log recorded + stock recalculated
+        inw_void = self.client.delete(f'/api/store/material-in/{extra_inw.id}/')
+        self.assertEqual(inw_void.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(StoreMaterialIn.objects.filter(id=extra_inw.id).exists())
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.balance_stock_qty, Decimal('100.000'))
+        inw_audit = AuditLog.objects.filter(model_name='StoreMaterialIn', object_id=str(extra_inw.id)).first()
+        self.assertIsNotNone(inw_audit)
+        self.assertEqual(inw_audit.user_role, RoleChoices.STORE_MANAGER)
+        self.assertEqual(inw_audit.reason, 'Store Manager Void Voucher')
 
     def test_contractor_monthly_summary_matrix_and_exports(self):
         """

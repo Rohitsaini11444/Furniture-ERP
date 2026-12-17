@@ -702,7 +702,7 @@ export default function StoreItemMasterModal({ isOpen, onClose, item, categories
 
               <div style={{ fontSize: '0.75rem', color: '#64748b', backgroundColor: '#ffffff', padding: '0.45rem 0.75rem', borderRadius: '6px', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
                 <span>
-                  💡 <strong>Stock Summary (Sheet 1)</strong> calculates total stock value using <strong>Current Effective Rate</strong>:
+                  💡 <strong>Stock Summary</strong> calculates total stock value using <strong>Current Effective Rate</strong>:
                 </span>
                 <span style={{ fontWeight: 700, color: '#8b5a2b' }}>
                   ₹ {Number(formData.current_rate || 0).toFixed(2)} / {formData.unit}
