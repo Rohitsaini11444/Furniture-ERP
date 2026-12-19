@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import {
   Camera, Plus, Search, Download, CheckCircle2, Clock, FileSpreadsheet,
@@ -54,7 +55,6 @@ export default function ContainerSheets() {
     container_no: '',
     seal_no: '',
     po_no: '',
-    carrier: '',
     vehicle_no: '',
     production_unit: user?.production_unit || '',
     buyer: '',
@@ -129,7 +129,6 @@ export default function ContainerSheets() {
       container_no: '',
       seal_no: '',
       po_no: '',
-      carrier: '',
       vehicle_no: '',
       production_unit: user?.production_unit || '',
       buyer: '',
@@ -143,7 +142,27 @@ export default function ContainerSheets() {
   const handleCreateSubmit = async (e) => {
     e.preventDefault();
     if (!form.container_no.trim()) {
-      setCreateErr('Please enter the Container Number.');
+      setCreateErr('Please enter Container Number.');
+      return;
+    }
+    if (!form.production_unit) {
+      setCreateErr('Please select Factory Unit.');
+      return;
+    }
+    if (!form.inspection_date) {
+      setCreateErr('Please select Date.');
+      return;
+    }
+    if (!form.seal_no.trim()) {
+      setCreateErr('Please enter Seal No.');
+      return;
+    }
+    if (!form.po_no.trim()) {
+      setCreateErr('Please enter PO No.');
+      return;
+    }
+    if (!form.vehicle_no.trim()) {
+      setCreateErr('Please enter Vehicle / Truck No.');
       return;
     }
     setCreating(true);
@@ -151,14 +170,13 @@ export default function ContainerSheets() {
     try {
       const payload = {
         container_no: form.container_no.trim().toUpperCase(),
-        seal_no: form.seal_no.trim().toUpperCase() || null,
-        po_no: form.po_no.trim() || null,
-        carrier: form.carrier.trim().toUpperCase() || null,
-        vehicle_no: form.vehicle_no.trim() || null,
-        production_unit: form.production_unit || null,
+        seal_no: form.seal_no.trim().toUpperCase(),
+        po_no: form.po_no.trim(),
+        vehicle_no: form.vehicle_no.trim().toUpperCase(),
+        production_unit: form.production_unit,
         buyer: form.buyer || null,
         buyer_pi: form.buyer_pi || null,
-        inspection_date: form.inspection_date || new Date().toISOString().slice(0, 10),
+        inspection_date: form.inspection_date,
         remarks: form.remarks.trim() || null,
       };
       const res = await api.post('/container-sheets/', payload);
@@ -437,6 +455,7 @@ export default function ContainerSheets() {
   // ═══════════════════════════════════════════════════════════════════════════════
   function renderCreateModal() {
     if (!showCreateModal) return null;
+    const isDesktopViewport = typeof window !== 'undefined' && window.innerWidth >= 768;
     const fieldLabelStyle = {
       display: 'block',
       fontSize: '0.75rem',
@@ -465,14 +484,38 @@ export default function ContainerSheets() {
       padding: '0 0.55rem',
     };
 
-    return (
-      <div className="modal-overlay" style={{ zIndex: 9999 }} onClick={() => setShowCreateModal(false)}>
+    const modalMarkup = (
+      <div
+        className="modal-overlay"
+        style={{
+          zIndex: 999999,
+          position: 'fixed',
+          inset: 0,
+          width: '100%',
+          height: '100dvh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '0.75rem',
+          overflowY: 'auto',
+        }}
+        onClick={() => setShowCreateModal(false)}
+      >
         <div
           className="modal-content"
-          style={{ maxWidth: '460px', width: '100%', borderRadius: '16px', overflow: 'hidden' }}
+          style={{
+            maxWidth: '460px',
+            width: '100%',
+            borderRadius: '16px',
+            overflow: 'hidden',
+            margin: 'auto',
+            maxHeight: 'calc(100dvh - 1.5rem)',
+            display: 'flex',
+            flexDirection: 'column',
+          }}
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="modal-header" style={{ padding: '0.7rem 1rem' }}>
+          <div className="modal-header" style={{ padding: '0.7rem 1rem', flexShrink: 0 }}>
             <h2 style={{ margin: 0, fontSize: '1.02rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
               <Camera size={18} color="#0d9488" /> New VCIF Container Sheet
             </h2>
@@ -482,22 +525,22 @@ export default function ContainerSheets() {
           </div>
           <form
             onSubmit={handleCreateSubmit}
+            noValidate
             style={{
-              padding: '0.75rem 1rem 0.9rem',
+              padding: '0.7rem 1rem 0.85rem',
               display: 'flex',
               flexDirection: 'column',
               gap: '0.5rem',
-              maxHeight: 'calc(100dvh - 80px)',
               overflowY: 'auto',
             }}
           >
             {createErr && (
               <div style={{
                 background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c',
-                padding: '0.5rem 0.75rem', borderRadius: '10px', fontSize: '0.8rem',
+                padding: '0.45rem 0.7rem', borderRadius: '10px', fontSize: '0.8rem', fontWeight: 600,
                 display: 'flex', alignItems: 'center', gap: '0.4rem',
               }}>
-                <AlertCircle size={15} /> {createErr}
+                <AlertCircle size={15} style={{ flexShrink: 0 }} /> {createErr}
               </div>
             )}
 
@@ -510,13 +553,13 @@ export default function ContainerSheets() {
                 placeholder="e.g. ECMU 749554 7"
                 style={{ ...fieldInputStyle, fontWeight: 700, textTransform: 'uppercase' }}
                 required
-                autoFocus
+                autoFocus={isDesktopViewport}
               />
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
               <div style={{ minWidth: 0 }}>
-                <label style={fieldLabelStyle}>Factory Unit</label>
+                <label style={fieldLabelStyle}>Factory Unit *</label>
                 <CustomSelect
                   value={form.production_unit}
                   onChange={(e) => setForm((p) => ({ ...p, production_unit: e.target.value }))}
@@ -528,60 +571,52 @@ export default function ContainerSheets() {
                 </CustomSelect>
               </div>
               <div style={{ minWidth: 0 }}>
-                <label style={fieldLabelStyle}>Inspection Date</label>
+                <label style={fieldLabelStyle}>Date *</label>
                 <input
                   type="date"
                   value={form.inspection_date}
                   onChange={(e) => setForm((p) => ({ ...p, inspection_date: e.target.value }))}
                   style={dateInputStyle}
+                  required
                 />
               </div>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
               <div style={{ minWidth: 0 }}>
-                <label style={fieldLabelStyle}>Seal No.</label>
+                <label style={fieldLabelStyle}>Seal No. *</label>
                 <input
                   type="text"
                   value={form.seal_no}
                   onChange={(e) => setForm((p) => ({ ...p, seal_no: e.target.value.toUpperCase() }))}
                   placeholder="e.g. KLIK 21516184"
                   style={fieldInputStyle}
+                  required
                 />
               </div>
               <div style={{ minWidth: 0 }}>
-                <label style={fieldLabelStyle}>PO No.</label>
+                <label style={fieldLabelStyle}>PO No. *</label>
                 <input
                   type="text"
                   value={form.po_no}
                   onChange={(e) => setForm((p) => ({ ...p, po_no: e.target.value }))}
                   placeholder="e.g. 204269"
                   style={fieldInputStyle}
+                  required
                 />
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
-              <div style={{ minWidth: 0 }}>
-                <label style={fieldLabelStyle}>Carrier (Optional)</label>
-                <input
-                  type="text"
-                  value={form.carrier}
-                  onChange={(e) => setForm((p) => ({ ...p, carrier: e.target.value.toUpperCase() }))}
-                  placeholder="e.g. HAPAG-LLOYD"
-                  style={fieldInputStyle}
-                />
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <label style={fieldLabelStyle}>Vehicle / Truck No.</label>
-                <input
-                  type="text"
-                  value={form.vehicle_no}
-                  onChange={(e) => setForm((p) => ({ ...p, vehicle_no: e.target.value.toUpperCase() }))}
-                  placeholder="RJ14..."
-                  style={fieldInputStyle}
-                />
-              </div>
+            <div style={{ minWidth: 0 }}>
+              <label style={fieldLabelStyle}>Vehicle / Truck No. *</label>
+              <input
+                type="text"
+                value={form.vehicle_no}
+                onChange={(e) => setForm((p) => ({ ...p, vehicle_no: e.target.value.toUpperCase() }))}
+                placeholder="e.g. RJ14 GB 1234"
+                style={fieldInputStyle}
+                required
+              />
             </div>
 
             {!isDispatcher && (
@@ -629,7 +664,7 @@ export default function ContainerSheets() {
                 type="button"
                 className="btn-secondary"
                 onClick={() => setShowCreateModal(false)}
-                style={{ height: '42px', padding: '0 1rem', fontWeight: 600 }}
+                style={{ height: '42px', padding: '0 0.9rem', fontWeight: 600 }}
               >
                 Cancel
               </button>
@@ -637,7 +672,15 @@ export default function ContainerSheets() {
                 type="submit"
                 className="btn-primary"
                 disabled={creating}
-                style={{ height: '42px', backgroundColor: '#0d9488', borderColor: '#0d9488', fontWeight: 700, fontSize: '0.9rem' }}
+                style={{
+                  height: '42px',
+                  backgroundColor: '#0d9488',
+                  borderColor: '#0d9488',
+                  fontWeight: 700,
+                  fontSize: '0.86rem',
+                  whiteSpace: 'nowrap',
+                  padding: '0 0.75rem',
+                }}
               >
                 {creating ? 'Creating...' : 'Create & Open Camera Form'}
               </button>
@@ -646,6 +689,8 @@ export default function ContainerSheets() {
         </div>
       </div>
     );
+
+    return typeof document !== 'undefined' ? createPortal(modalMarkup, document.body) : modalMarkup;
   }
 
   return (

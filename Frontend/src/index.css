@@ -2966,8 +2966,9 @@ select[multiple] option:checked {
   left: 0 !important;
   right: 0 !important;
   bottom: 0 !important;
-  width: 100vw !important;
+  width: 100% !important;
   height: 100vh !important;
+  height: 100dvh !important;
   background-color: rgba(15, 23, 42, 0.65) !important;
   backdrop-filter: blur(6px) !important;
   -webkit-backdrop-filter: blur(6px) !important;
@@ -2997,10 +2998,24 @@ select[multiple] option:checked {
   width: 100% !important;
   max-width: 580px !important;
   max-height: 90vh !important;
+  max-height: calc(100dvh - 1.5rem) !important;
   overflow-y: auto !important;
   margin: auto !important;
   position: relative !important;
   animation: modalPopIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards !important;
+}
+
+@media (max-width: 768px) {
+  .modal-overlay {
+    padding: 0.75rem !important;
+    height: 100dvh !important;
+    align-items: center !important;
+    justify-content: center !important;
+  }
+  .modal-content {
+    max-height: calc(100dvh - 1.5rem) !important;
+    border-radius: 16px !important;
+  }
 }
 
 .modal-content.modal-content-wide,

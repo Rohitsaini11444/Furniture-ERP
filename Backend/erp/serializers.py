@@ -21,7 +21,9 @@ from .models import (
     Notification, AuditLog,
     ContainerSheet, ContainerSheetPhoto, ContainerSheetStatus,
 )
-from .vcif_constants import VCIF_SECTIONS, VCIF_SLOT_MAP, VCIF_REQUIRED_SLOTS_COUNT
+from .vcif_constants import (
+    VCIF_SECTIONS, VCIF_SLOT_MAP, VCIF_REQUIRED_SLOTS_COUNT, VCIF_DEFAULT_CARRIER,
+)
 
 
 # ─────────────────────────────── Quantity & Unit Validation Helpers ──────────────────────────────────────
@@ -3471,6 +3473,41 @@ class ContainerSheetListSerializer(serializers.ModelSerializer):
             'download_count', 'photo_count', 'required_photo_count',
             'total_required_slots', 'preview_image', 'created_at', 'updated_at',
         ]
+
+    def validate(self, attrs):
+        is_create = self.instance is None
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+
+        def _require_text(field_name, label, uppercase=False):
+            if is_create or field_name in attrs:
+                raw = attrs.get(field_name) if field_name in attrs else getattr(self.instance, field_name, None)
+                cleaned = (raw or '').strip()
+                if not cleaned:
+                    raise serializers.ValidationError({field_name: f'{label} is required.'})
+                attrs[field_name] = cleaned.upper() if uppercase else cleaned
+
+        _require_text('container_no', 'Container Number', uppercase=True)
+        _require_text('seal_no', 'Seal No.', uppercase=True)
+        _require_text('po_no', 'PO No.', uppercase=False)
+        _require_text('vehicle_no', 'Vehicle / Truck No.', uppercase=True)
+
+        if is_create:
+            unit = attrs['production_unit'] if 'production_unit' in attrs else getattr(user, 'production_unit', None)
+            if not unit:
+                raise serializers.ValidationError({'production_unit': 'Factory Unit is required.'})
+            attrs['production_unit'] = unit
+
+            if not attrs.get('inspection_date'):
+                raise serializers.ValidationError({'inspection_date': 'Date is required.'})
+        else:
+            if 'production_unit' in attrs and not attrs.get('production_unit'):
+                raise serializers.ValidationError({'production_unit': 'Factory Unit is required.'})
+            if 'inspection_date' in attrs and not attrs.get('inspection_date'):
+                raise serializers.ValidationError({'inspection_date': 'Date is required.'})
+
+        attrs['carrier'] = VCIF_DEFAULT_CARRIER
+        return attrs
 
     def get_created_by_name(self, obj):
         if obj.created_by:

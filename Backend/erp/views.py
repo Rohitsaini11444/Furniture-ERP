@@ -63,7 +63,9 @@ from .models import (
     UnitWorkReallocation, User, UserSession, AuditLog, AuditAction,
     ContainerSheet, ContainerSheetPhoto, ContainerSheetStatus,
 )
-from .vcif_constants import VCIF_SECTIONS, VCIF_SLOT_MAP, VCIF_REQUIRED_SLOTS_COUNT
+from .vcif_constants import (
+    VCIF_SECTIONS, VCIF_SLOT_MAP, VCIF_REQUIRED_SLOTS_COUNT, VCIF_DEFAULT_CARRIER,
+)
 from .vcif_exporter import generate_vcif_excel_bytes
 from .pagination import OptionalPagination
 from .permissions import (
@@ -10520,13 +10522,14 @@ class ContainerSheetViewSet(viewsets.ModelViewSet):
         buyer = serializer.validated_data.get('buyer') or (buyer_pi.buyer if buyer_pi else None)
         serializer.save(
             container_no=container_no,
+            carrier=VCIF_DEFAULT_CARRIER,
             production_unit=unit,
             buyer=buyer,
             created_by=user,
         )
 
     def perform_update(self, serializer):
-        extra = {}
+        extra = {'carrier': VCIF_DEFAULT_CARRIER}
         if 'container_no' in serializer.validated_data:
             extra['container_no'] = (serializer.validated_data.get('container_no') or '').strip().upper()
         buyer_pi = serializer.validated_data.get('buyer_pi')

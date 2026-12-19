@@ -20,7 +20,7 @@ from openpyxl.utils import coordinate_to_tuple, get_column_letter
 from PIL import Image as PILImage
 from PIL import ImageOps
 
-from .vcif_constants import VCIF_SECTIONS
+from .vcif_constants import VCIF_SECTIONS, VCIF_DEFAULT_CARRIER
 
 
 ASSETS_DIR = os.path.join(os.path.dirname(__file__), 'assets')
@@ -514,7 +514,7 @@ def _build_10_point_checklist_sheet(ws, sheet_obj, temp_files):
     meta_rows = [
         (45, 'Shipper:', 'Pinkcity Enterprises Pvt. Ltd. ', None, None),
         (46, 'Seal No:', sheet_obj.seal_no or '', None, None),
-        (47, 'Carrier:', sheet_obj.carrier or '', None, None),
+        (47, 'Carrier:', VCIF_DEFAULT_CARRIER, None, None),
         (48, 'Container No:', sheet_obj.container_no or '', None, None),
         (49, 'PO No:', po_value, None, PatternFill(fill_type='solid', fgColor='FFFF00')),
         (50, 'Sourcing Contact:', '', None, PatternFill(fill_type='solid', fgColor='FFFF00')),

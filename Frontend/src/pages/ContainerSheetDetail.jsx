@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft, Camera, Check, X, Trash2, Download, Upload, RefreshCw,
@@ -95,6 +96,7 @@ export default function ContainerSheetDetail() {
   const [downloading, setDownloading] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [editForm, setEditForm] = useState({});
+  const [editErr, setEditErr] = useState('');
   const [units, setUnits] = useState([]);
   const [buyers, setBuyers] = useState([]);
   const [buyerPIs, setBuyerPIs] = useState([]);
@@ -366,11 +368,11 @@ export default function ContainerSheetDetail() {
   };
 
   const openEditModal = () => {
+    setEditErr('');
     setEditForm({
       container_no: sheet.container_no || '',
       seal_no: sheet.seal_no || '',
       po_no: sheet.po_no || '',
-      carrier: sheet.carrier || '',
       vehicle_no: sheet.vehicle_no || '',
       production_unit: sheet.production_unit || '',
       buyer: sheet.buyer || '',
@@ -383,18 +385,42 @@ export default function ContainerSheetDetail() {
 
   const handleSaveMetadata = async (e) => {
     e.preventDefault();
+    if (!(editForm.container_no || '').trim()) {
+      setEditErr('Please enter Container Number.');
+      return;
+    }
+    if (!editForm.production_unit) {
+      setEditErr('Please select Factory Unit.');
+      return;
+    }
+    if (!editForm.inspection_date) {
+      setEditErr('Please select Date.');
+      return;
+    }
+    if (!(editForm.seal_no || '').trim()) {
+      setEditErr('Please enter Seal No.');
+      return;
+    }
+    if (!(editForm.po_no || '').trim()) {
+      setEditErr('Please enter PO No.');
+      return;
+    }
+    if (!(editForm.vehicle_no || '').trim()) {
+      setEditErr('Please enter Vehicle / Truck No.');
+      return;
+    }
+    setEditErr('');
     setSavingMeta(true);
     try {
       const payload = {
         container_no: (editForm.container_no || '').trim().toUpperCase(),
-        seal_no: (editForm.seal_no || '').trim().toUpperCase() || null,
-        po_no: (editForm.po_no || '').trim() || null,
-        carrier: (editForm.carrier || '').trim().toUpperCase() || null,
-        vehicle_no: (editForm.vehicle_no || '').trim() || null,
-        production_unit: editForm.production_unit || null,
+        seal_no: (editForm.seal_no || '').trim().toUpperCase(),
+        po_no: (editForm.po_no || '').trim(),
+        vehicle_no: (editForm.vehicle_no || '').trim().toUpperCase(),
+        production_unit: editForm.production_unit,
         buyer: editForm.buyer || null,
         buyer_pi: editForm.buyer_pi || null,
-        inspection_date: editForm.inspection_date || null,
+        inspection_date: editForm.inspection_date,
         remarks: (editForm.remarks || '').trim() || null,
       };
       const res = await api.patch(`/container-sheets/${id}/`, payload);
@@ -402,7 +428,11 @@ export default function ContainerSheetDetail() {
       setShowEditModal(false);
       showToast('success', 'Container details updated.');
     } catch (err) {
-      showToast('error', err.response?.data?.detail || 'Failed to update details.');
+      const msg = err.response?.data?.detail ||
+        Object.values(err.response?.data || {}).flat().join(' ') ||
+        'Failed to update details.';
+      setEditErr(msg);
+      showToast('error', msg);
     } finally {
       setSavingMeta(false);
     }
@@ -1191,24 +1221,60 @@ export default function ContainerSheetDetail() {
       )}
 
       {/* ── Edit Metadata Modal ── */}
-      {showEditModal && (
-        <div className="modal-overlay" style={{ zIndex: 9999 }} onClick={() => setShowEditModal(false)}>
-          <div className="modal-content" style={{ maxWidth: '460px', width: '100%', borderRadius: '16px', overflow: 'hidden' }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header" style={{ padding: '0.7rem 1rem' }}>
+      {showEditModal && createPortal(
+        <div
+          className="modal-overlay"
+          style={{
+            zIndex: 999999,
+            position: 'fixed',
+            inset: 0,
+            width: '100%',
+            height: '100dvh',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '0.75rem',
+            overflowY: 'auto',
+          }}
+          onClick={() => setShowEditModal(false)}
+        >
+          <div
+            className="modal-content"
+            style={{
+              maxWidth: '460px',
+              width: '100%',
+              borderRadius: '16px',
+              overflow: 'hidden',
+              margin: 'auto',
+              maxHeight: 'calc(100dvh - 1.5rem)',
+              display: 'flex',
+              flexDirection: 'column',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header" style={{ padding: '0.7rem 1rem', flexShrink: 0 }}>
               <h2 style={{ margin: 0, fontSize: '1.02rem' }}>Edit Container Details</h2>
               <button type="button" className="modal-close" style={{ padding: '0.3rem' }} onClick={() => setShowEditModal(false)}><X size={18} /></button>
             </div>
             <form
               onSubmit={handleSaveMetadata}
+              noValidate
               style={{
-                padding: '0.75rem 1rem 0.9rem',
+                padding: '0.7rem 1rem 0.85rem',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: '0.5rem',
-                maxHeight: 'calc(100dvh - 80px)',
                 overflowY: 'auto',
               }}
             >
+              {editErr && (
+                <div style={{
+                  background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c',
+                  padding: '0.45rem 0.7rem', borderRadius: '10px', fontSize: '0.8rem', fontWeight: 600,
+                }}>
+                  {editErr}
+                </div>
+              )}
               {(() => {
                 const lblStyle = { display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#334155', marginBottom: '3px' };
                 const inpStyle = {
@@ -1231,7 +1297,7 @@ export default function ContainerSheetDetail() {
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
                       <div style={{ minWidth: 0 }}>
-                        <label style={lblStyle}>Factory Unit</label>
+                        <label style={lblStyle}>Factory Unit *</label>
                         <CustomSelect
                           value={editForm.production_unit || ''}
                           onChange={(e) => setEditForm((p) => ({ ...p, production_unit: e.target.value }))}
@@ -1241,57 +1307,50 @@ export default function ContainerSheetDetail() {
                         </CustomSelect>
                       </div>
                       <div style={{ minWidth: 0 }}>
-                        <label style={lblStyle}>Inspection Date</label>
+                        <label style={lblStyle}>Date *</label>
                         <input
                           type="date"
                           value={editForm.inspection_date || ''}
                           onChange={(e) => setEditForm((p) => ({ ...p, inspection_date: e.target.value }))}
                           style={dateStyle}
+                          required
                         />
                       </div>
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
                       <div style={{ minWidth: 0 }}>
-                        <label style={lblStyle}>Seal No.</label>
+                        <label style={lblStyle}>Seal No. *</label>
                         <input
                           type="text"
                           value={editForm.seal_no || ''}
                           onChange={(e) => setEditForm((p) => ({ ...p, seal_no: e.target.value.toUpperCase() }))}
                           placeholder="e.g. KLIK 21516184"
                           style={inpStyle}
+                          required
                         />
                       </div>
                       <div style={{ minWidth: 0 }}>
-                        <label style={lblStyle}>PO No.</label>
+                        <label style={lblStyle}>PO No. *</label>
                         <input
                           type="text"
                           value={editForm.po_no || ''}
                           onChange={(e) => setEditForm((p) => ({ ...p, po_no: e.target.value }))}
                           placeholder="e.g. 204269"
                           style={inpStyle}
+                          required
                         />
                       </div>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
-                      <div style={{ minWidth: 0 }}>
-                        <label style={lblStyle}>Carrier</label>
-                        <input
-                          type="text"
-                          value={editForm.carrier || ''}
-                          onChange={(e) => setEditForm((p) => ({ ...p, carrier: e.target.value.toUpperCase() }))}
-                          placeholder="e.g. HAPAG-LLOYD"
-                          style={inpStyle}
-                        />
-                      </div>
-                      <div style={{ minWidth: 0 }}>
-                        <label style={lblStyle}>Vehicle / Truck No.</label>
-                        <input
-                          type="text"
-                          value={editForm.vehicle_no || ''}
-                          onChange={(e) => setEditForm((p) => ({ ...p, vehicle_no: e.target.value.toUpperCase() }))}
-                          style={inpStyle}
-                        />
-                      </div>
+                    <div style={{ minWidth: 0 }}>
+                      <label style={lblStyle}>Vehicle / Truck No. *</label>
+                      <input
+                        type="text"
+                        value={editForm.vehicle_no || ''}
+                        onChange={(e) => setEditForm((p) => ({ ...p, vehicle_no: e.target.value.toUpperCase() }))}
+                        placeholder="e.g. RJ14 GB 1234"
+                        style={inpStyle}
+                        required
+                      />
                     </div>
                     {!isDispatcher && (
                       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
@@ -1338,7 +1397,8 @@ export default function ContainerSheetDetail() {
               })()}
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

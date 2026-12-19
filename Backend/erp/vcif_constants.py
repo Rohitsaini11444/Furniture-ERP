@@ -302,3 +302,5 @@ VCIF_SLOT_MAP = {
 VCIF_REQUIRED_SLOTS_COUNT = sum(
     1 for slot in VCIF_SLOT_MAP.values() if slot['required']
 )
+
+VCIF_DEFAULT_CARRIER = 'HAPAG-LLOYD'

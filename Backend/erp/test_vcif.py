@@ -70,19 +70,22 @@ class VCIFContainerSheetTests(APITestCase):
         self.assertEqual(resp.data['user']['production_unit_name'], 'Unit 01')
 
     def test_dispatcher_capture_swap_submit_and_office_excel_export(self):
-        # 1. Dispatcher 1 creates a new sheet (defaults to unit1 & uppercase container_no)
+        # 1. Dispatcher 1 creates a new sheet (omits carrier; defaults carrier='HAPAG-LLOYD' & uppercases fields)
         self.client.force_authenticate(user=self.dispatcher1)
         create_resp = self.client.post('/api/container-sheets/', {
             'container_no': 'ecmu 749554 7',
-            'seal_no': 'KLIK 21516184',
+            'seal_no': 'klik 21516184',
             'po_no': '204269',
-            'carrier': 'HAPAG-LLOYD',
+            'vehicle_no': 'rj14 gb 1234',
             'inspection_date': '2026-12-16',
         })
         self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
         sheet_id = create_resp.data['id']
         self.assertEqual(create_resp.data['container_no'], 'ECMU 749554 7')
+        self.assertEqual(create_resp.data['seal_no'], 'KLIK 21516184')
         self.assertEqual(create_resp.data['po_no'], '204269')
+        self.assertEqual(create_resp.data['vehicle_no'], 'RJ14 GB 1234')
+        self.assertEqual(create_resp.data['carrier'], 'HAPAG-LLOYD')
         self.assertEqual(create_resp.data['production_unit'], self.unit1.id)
 
         # 2. Dispatcher 2 (different unit) cannot see Dispatcher 1's sheet
@@ -216,3 +219,54 @@ class VCIFContainerSheetTests(APITestCase):
 
         p3 = self.client.get('/api/container-sheets/', {'page': 3, 'page_size': 20})
         self.assertEqual(p3.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_mandatory_fields_and_backend_carrier_constant(self):
+        self.client.force_authenticate(user=self.dispatcher1)
+
+        # Missing required fields (seal_no, po_no, vehicle_no, inspection_date, explicit null unit) must return 400
+        bad_unit = self.client.post('/api/container-sheets/', {
+            'container_no': 'TEST 111',
+            'production_unit': None,
+            'inspection_date': '2026-12-19',
+            'seal_no': 'SEAL 1',
+            'po_no': 'PO 1',
+            'vehicle_no': 'RJ14 1111',
+        }, format='json')
+        self.assertEqual(bad_unit.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('production_unit', bad_unit.data)
+
+        for missing_key in ('seal_no', 'po_no', 'vehicle_no', 'inspection_date'):
+            payload = {
+                'container_no': 'TEST 111',
+                'production_unit': self.unit1.id,
+                'inspection_date': '2026-12-19',
+                'seal_no': 'SEAL 1',
+                'po_no': 'PO 1',
+                'vehicle_no': 'RJ14 1111',
+            }
+            payload.pop(missing_key)
+            res = self.client.post('/api/container-sheets/', payload, format='json')
+            self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST, msg=f'Expected 400 when missing {missing_key}')
+            self.assertIn(missing_key, res.data)
+
+        # Carrier is forced to HAPAG-LLOYD by backend regardless of input
+        res_ok = self.client.post('/api/container-sheets/', {
+            'container_no': 'TEST 222',
+            'production_unit': self.unit1.id,
+            'inspection_date': '2026-12-19',
+            'seal_no': 'SEAL 2',
+            'po_no': 'PO 2',
+            'vehicle_no': 'RJ14 2222',
+            'carrier': 'OTHER-LINE',
+        }, format='json')
+        self.assertEqual(res_ok.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_ok.data['carrier'], 'HAPAG-LLOYD')
+
+        # PATCH partial update preserves mandatory fields and forces HAPAG-LLOYD carrier
+        patch_ok = self.client.patch(f"/api/container-sheets/{res_ok.data['id']}/", {
+            'remarks': 'Checked OK',
+            'carrier': 'SOMETHING-ELSE',
+        }, format='json')
+        self.assertEqual(patch_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_ok.data['carrier'], 'HAPAG-LLOYD')
+        self.assertEqual(patch_ok.data['remarks'], 'Checked OK')
