@@ -338,7 +338,7 @@ export default function ContainerSheets() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             {sheets.map((s) => {
               const st = STATUS_META[s.status] || STATUS_META.draft;
-              const pct = Math.min(100, Math.round(((s.required_photo_count || 0) / (s.total_required_slots || 22)) * 100));
+              const pct = Math.min(100, Math.round(((s.required_photo_count || 0) / (s.total_required_slots || 24)) * 100));
               return (
                 <div
                   key={s.id}
@@ -374,7 +374,7 @@ export default function ContainerSheets() {
                   <div style={{ marginTop: '0.85rem' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
                       <span>Photos Captured</span>
-                      <span>{s.required_photo_count || 0} / {s.total_required_slots || 22} required</span>
+                      <span>{s.required_photo_count || 0} / {s.total_required_slots || 24} required</span>
                     </div>
                     <div style={{ height: '8px', background: '#f1f5f9', borderRadius: '999px', overflow: 'hidden' }}>
                       <div style={{
@@ -721,7 +721,7 @@ export default function ContainerSheets() {
                 {sheets.map((s) => {
                   const st = STATUS_META[s.status] || STATUS_META.draft;
                   const reqDone = s.required_photo_count || 0;
-                  const reqTotal = s.total_required_slots || 22;
+                  const reqTotal = s.total_required_slots || 24;
                   return (
                     <tr
                       key={s.id}

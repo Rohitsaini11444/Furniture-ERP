@@ -2,14 +2,16 @@
 VCIF Container Inspection Sheet Excel (.xlsx) generator.
 Produces the exact 3-sheet workbook:
   1. 'Container Inspection images' — 5 inspection sections with centered, EXIF-corrected images
-  2. 'Help Sheet' — fixed reference guide & container floor moisture diagram
-  3. '10 Point checklist' — fixed inspection checklist with Seal No., Container No., PO No. & Date
+  2. '10 Point checklist' — fixed inspection checklist with Seal No., Container No., PO No. & Date
+  3. 'Help Sheet' — fixed reference guide & container floor moisture diagram
 """
 import io
 import os
 import tempfile
 
 import openpyxl
+from openpyxl.cell.rich_text import CellRichText, TextBlock
+from openpyxl.cell.text import InlineFont
 from openpyxl.drawing.image import Image as OpenpyxlImage
 from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, OneCellAnchor
 from openpyxl.drawing.xdr import XDRPositiveSize2D
@@ -116,9 +118,18 @@ def _build_inspection_sheet(ws, sheet_obj, temp_files):
         for col_idx in range(1, 5):
             c = ws.cell(row=hdr_row, column=col_idx)
             if col_idx == 1:
-                c.value = section['excel_title']
+                if section['key'] == 'overview':
+                    rt_black = InlineFont(rFont='Calibri', sz=16, b=True, color='000000')
+                    rt_red = InlineFont(rFont='Calibri', sz=16, b=True, color='FF0000')
+                    c.value = CellRichText(
+                        TextBlock(rt_black, 'Container Overview Pictures - '),
+                        TextBlock(rt_red, 'Rust/damage container received'),
+                        TextBlock(rt_black, ', report immediately to INBO office (QA & Sourcing)'),
+                    )
+                else:
+                    c.value = section['excel_title']
+                    c.font = font_section
                 c.fill = fill_section_blue
-                c.font = font_section
                 c.alignment = align_center
                 c.border = Border(left=medium_side, top=medium_side, bottom=medium_side)
             elif col_idx == 4:
@@ -501,17 +512,17 @@ def _build_10_point_checklist_sheet(ws, sheet_obj, temp_files):
         po_value = sheet_obj.buyer_pi.pi_no
 
     meta_rows = [
-        (45, 'Shipper:', 'Pinkcity Enterprises Pvt. Ltd. ', None),
-        (46, 'Seal No:', sheet_obj.seal_no or '', None),
-        (47, 'Carrier:', sheet_obj.carrier or '', None),
-        (48, 'Container No:', sheet_obj.container_no or '', None),
-        (49, 'PO No:', po_value, None),
-        (50, 'Sourcing Contact:', '', None),
-        (51, 'Examined By:', '', None),
-        (52, 'Date:', sheet_obj.inspection_date, 'mm-dd-yy'),
+        (45, 'Shipper:', 'Pinkcity Enterprises Pvt. Ltd. ', None, None),
+        (46, 'Seal No:', sheet_obj.seal_no or '', None, None),
+        (47, 'Carrier:', sheet_obj.carrier or '', None, None),
+        (48, 'Container No:', sheet_obj.container_no or '', None, None),
+        (49, 'PO No:', po_value, None, PatternFill(fill_type='solid', fgColor='FFFF00')),
+        (50, 'Sourcing Contact:', '', None, PatternFill(fill_type='solid', fgColor='FFFF00')),
+        (51, 'Examined By:', '', None, None),
+        (52, 'Date:', sheet_obj.inspection_date, 'mm-dd-yy', None),
     ]
 
-    for r_idx, lbl, val, num_fmt in meta_rows:
+    for r_idx, lbl, val, num_fmt, lbl_fill in meta_rows:
         ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=2)
         ws.merge_cells(start_row=r_idx, start_column=3, end_row=r_idx, end_column=4)
 
@@ -522,6 +533,7 @@ def _build_10_point_checklist_sheet(ws, sheet_obj, temp_files):
             ws,
             f'A{r_idx}:B{r_idx}',
             border=Border(left=med, right=thin, top=med if r_idx == 45 else thin, bottom=thin),
+            fill=lbl_fill,
         )
 
         c_val = ws.cell(row=r_idx, column=3, value=val)
@@ -577,20 +589,20 @@ def generate_vcif_excel_bytes(sheet_obj):
     """
     Generate the 3-sheet VCIF Container Inspection workbook as raw bytes (.xlsx):
       1. 'Container Inspection images'
-      2. 'Help Sheet'
-      3. '10 Point checklist'
+      2. '10 Point checklist'
+      3. 'Help Sheet'
     """
     wb = openpyxl.Workbook()
     ws_images = wb.active
     ws_images.title = 'Container Inspection images'
-    ws_help = wb.create_sheet(title='Help Sheet')
     ws_checklist = wb.create_sheet(title='10 Point checklist')
+    ws_help = wb.create_sheet(title='Help Sheet')
 
     temp_files = []
     try:
         _build_inspection_sheet(ws_images, sheet_obj, temp_files)
-        _build_help_sheet(ws_help, temp_files)
         _build_10_point_checklist_sheet(ws_checklist, sheet_obj, temp_files)
+        _build_help_sheet(ws_help, temp_files)
 
         buf = io.BytesIO()
         wb.save(buf)

@@ -153,19 +153,26 @@ class VCIFContainerSheetTests(APITestCase):
         self.assertTrue(AuditLog.objects.filter(object_id=str(sheet.id), action='EXPORT').exists())
 
         # Verify generated 3-sheet Excel workbook structure & embedded images
-        wb = openpyxl.load_workbook(io.BytesIO(exp_resp.content))
-        self.assertEqual(wb.sheetnames, ['Container Inspection images', 'Help Sheet', '10 Point checklist'])
+        wb = openpyxl.load_workbook(io.BytesIO(exp_resp.content), rich_text=True)
+        self.assertEqual(wb.sheetnames, ['Container Inspection images', '10 Point checklist', 'Help Sheet'])
 
         ws1 = wb['Container Inspection images']
+        a1_val = ws1['A1'].value
         self.assertEqual(
-            ws1['A1'].value,
+            str(a1_val),
             'Container Overview Pictures - Rust/damage container received, report immediately to INBO office (QA & Sourcing)',
         )
+        red_blocks = [b for b in a1_val if getattr(getattr(b, 'font', None), 'color', None) and 'FF0000' in str(b.font.color.rgb)]
+        self.assertEqual(len(red_blocks), 1)
+        self.assertEqual(red_blocks[0].text, 'Rust/damage container received')
+        self.assertEqual(
+            ws1['A4'].value,
+            'Container Floor Moisture Pictures (8 images on different floor planks, acceptable range upto 16%)',
+        )
         self.assertEqual(ws1['A2'].value, 'Container left side ')
-        self.assertEqual(ws1['D16'].value, 'Gate Closed')
-        # Optional slot C7 was uploaded (floor_moisture_7), so C7 should be labeled Picture 7 while D7 stays blank
         self.assertEqual(ws1['C7'].value, 'Picture 7')
-        self.assertIsNone(ws1['D7'].value)
+        self.assertEqual(ws1['D7'].value, 'Picture 8')
+        self.assertEqual(ws1['D16'].value, 'Gate Closed')
         self.assertEqual(len(ws1._images), 5)
 
         ws2 = wb['Help Sheet']
@@ -181,6 +188,9 @@ class VCIFContainerSheetTests(APITestCase):
         self.assertEqual(ws3['C47'].value, 'HAPAG-LLOYD')
         self.assertEqual(ws3['C48'].value, 'ECMU 749554 7')
         self.assertEqual(ws3['C49'].value, '204269')
+        self.assertEqual(ws3['A49'].fill.start_color.rgb, '00FFFF00')
+        self.assertEqual(ws3['A50'].fill.start_color.rgb, '00FFFF00')
         self.assertEqual(ws3['C52'].value.strftime('%Y-%m-%d'), '2026-12-16')
         self.assertEqual(ws3['C52'].number_format, 'mm-dd-yy')
         self.assertEqual(len(ws3._images), 31)
+        self.assertEqual(create_resp.data['total_required_slots'], 24)

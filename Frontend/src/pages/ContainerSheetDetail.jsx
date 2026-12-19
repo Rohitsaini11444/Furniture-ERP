@@ -307,7 +307,7 @@ export default function ContainerSheetDetail() {
   const handleSubmitSheet = async () => {
     if (!sheet) return;
     const reqDone = sheet.required_photo_count || 0;
-    const reqTotal = sheet.total_required_slots || 22;
+    const reqTotal = sheet.total_required_slots || 24;
     if (reqDone < reqTotal) {
       const ok = window.confirm(
         `${reqDone} of ${reqTotal} required photos are uploaded. Are you sure you want to submit this container sheet to the office?`
@@ -425,7 +425,7 @@ export default function ContainerSheetDetail() {
 
   const st = STATUS_META[sheet.status] || STATUS_META.draft;
   const reqDone = sheet.required_photo_count || 0;
-  const reqTotal = sheet.total_required_slots || 22;
+  const reqTotal = sheet.total_required_slots || 24;
   const pct = Math.min(100, Math.round((reqDone / reqTotal) * 100));
   const currentSection = sections[activeSectionIdx] || sections[0];
 
@@ -850,7 +850,7 @@ export default function ContainerSheetDetail() {
             <div style={{ maxWidth: '560px', margin: '0 auto', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
               <div style={{ flex: 1 }}>
                 <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#0f172a' }}>
-                  {reqDone >= reqTotal ? 'All 22 Required Photos Done!' : `${reqDone} / ${reqTotal} Required Photos`}
+                  {reqDone >= reqTotal ? `All ${reqTotal} Required Photos Done!` : `${reqDone} / ${reqTotal} Required Photos`}
                 </div>
                 <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
                   {sheet.status === 'draft' ? 'Saved automatically to ERP' : 'Submitted to office ERP'}
