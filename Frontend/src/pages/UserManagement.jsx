@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
 import {
   Users, UserPlus, Edit2, Trash2, X, ChevronDown, Key, Search, Warehouse,
-  Shield, Briefcase, Hammer, CheckCircle, AlertCircle, Monitor, UserCheck, ShoppingBag, Eye, EyeOff, ClipboardCheck
+  Shield, Briefcase, Hammer, CheckCircle, AlertCircle, Monitor, UserCheck, ShoppingBag, Eye, EyeOff, ClipboardCheck, Truck
 } from 'lucide-react';
 import { TableSkeleton } from '../components/TableSkeleton';
 import CustomSelect from '../components/CustomSelect';
@@ -17,6 +17,7 @@ const ROLE_CONFIG = {
   store_manager:  { label: 'Store Manager',  color: '#ea580c', badge: 'store-manager-badge',  icon: Warehouse },
   tally_operator: { label: 'Tally Operator', color: '#0f766e', badge: 'tally-operator-badge', icon: ClipboardCheck },
   merchant:       { label: 'Merchant',       color: '#2563eb', badge: 'merchant-badge',       icon: ShoppingBag },
+  dispatcher:     { label: 'Dispatcher',     color: '#0d9488', badge: 'dispatcher-badge',     icon: Truck },
 };
 
 const BATCH_LABELS = {
@@ -25,7 +26,7 @@ const BATCH_LABELS = {
 
 const EMPTY_FORM = {
   username: '', first_name: '', last_name: '', email: '', phone: '',
-  role: 'supervisor', batch_category: '', supervisor: '', password: '', is_active: true,
+  role: 'supervisor', batch_category: '', production_unit: '', supervisor: '', password: '', is_active: true,
 };
 
 export default function UserManagement() {
@@ -33,6 +34,7 @@ export default function UserManagement() {
   const { isAdmin } = useAuth();
   const [users, setUsers] = useState([]);
   const [supervisors, setSupervisors] = useState([]);
+  const [productionUnits, setProductionUnits] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
@@ -117,7 +119,12 @@ export default function UserManagement() {
   const paginatedUsers = filteredUsers.slice((pageUser - 1) * ITEMS_PER_PAGE, pageUser * ITEMS_PER_PAGE);
 
   useEffect(() => { fetchUsers(); }, [filterRole]);
-  useEffect(() => { fetchSupervisors(); }, []);
+  useEffect(() => {
+    fetchSupervisors();
+    api.get('/production-units/', { params: { nopage: true } })
+      .then(res => setProductionUnits(res.data.results || res.data || []))
+      .catch(() => {});
+  }, []);
 
   const handleFileSelect = (e) => {
     const file = e.target.files?.[0];
@@ -153,6 +160,7 @@ export default function UserManagement() {
       phone: user.phone || '',
       role: user.role,
       batch_category: user.batch_category || '',
+      production_unit: user.production_unit || '',
       supervisor: user.supervisor || '',
       password: '',
       is_active: user.is_active,
@@ -203,6 +211,11 @@ export default function UserManagement() {
       }
       if (form.role === 'contractor') {
         if (form.supervisor) formData.append('supervisor', form.supervisor);
+      }
+      if (form.production_unit) {
+        formData.append('production_unit', form.production_unit);
+      } else {
+        formData.append('production_unit', '');
       }
 
       if (croppedImageBlob) {
@@ -284,6 +297,7 @@ export default function UserManagement() {
     store_manager:  users.filter((u) => u.role === 'store_manager'),
     tally_operator: users.filter((u) => u.role === 'tally_operator'),
     merchant:       users.filter((u) => u.role === 'merchant'),
+    dispatcher:     users.filter((u) => u.role === 'dispatcher'),
   };
 
   if (!isAdmin) {
@@ -380,7 +394,7 @@ export default function UserManagement() {
         {/* Role Filters */}
         <div className="um-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
           <span style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 600 }}>Filter:</span>
-          {['', 'admin', 'supervisor', 'contractor', 'store_manager', 'tally_operator', 'merchant'].map((r) => {
+          {['', 'admin', 'supervisor', 'contractor', 'store_manager', 'tally_operator', 'merchant', 'dispatcher'].map((r) => {
             const cfg = ROLE_CONFIG[r];
             const isSel = filterRole === r;
             return (
@@ -478,6 +492,14 @@ export default function UserManagement() {
                       )}
                       {u.role === 'merchant' && (
                         <span style={{ fontSize: '0.78rem', color: '#2563eb', fontWeight: 600 }}>Buyer Representative</span>
+                      )}
+                      {u.role === 'dispatcher' && (
+                        <span style={{ fontSize: '0.78rem', color: '#0d9488', fontWeight: 700 }}>
+                          {u.production_unit_name ? `${u.production_unit_name} — Mobile Dispatch` : 'Container Loading (Mobile)'}
+                        </span>
+                      )}
+                      {u.role !== 'dispatcher' && u.production_unit_name && (
+                        <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px' }}>{u.production_unit_name}</div>
                       )}
                     </td>
 
@@ -716,8 +738,23 @@ export default function UserManagement() {
                     <option value="store_manager">Store Manager (Inventory Lead)</option>
                     <option value="tally_operator">Tally Operator (PO &amp; Tally XML)</option>
                     <option value="merchant">Merchant (Buyer Representative)</option>
+                    <option value="dispatcher">Dispatcher (Container Loading — Mobile)</option>
                   </CustomSelect>
                 </div>
+
+                {(form.role === 'dispatcher' || form.role === 'supervisor' || form.role === 'store_manager') && (
+                  <div className="form-group" style={{ marginTop: '0.75rem' }}>
+                    <label className="form-label">Assigned Factory / Production Unit</label>
+                    <CustomSelect name="production_unit" value={form.production_unit} onChange={handleChange} className="form-input">
+                      <option value="">All / Unassigned</option>
+                      {productionUnits.map((unit) => (
+                        <option key={unit.id} value={unit.id}>
+                          {unit.name} ({unit.unit_code})
+                        </option>
+                      ))}
+                    </CustomSelect>
+                  </div>
+                )}
 
                 {form.role === 'supervisor' && (
                   <div className="form-group" style={{ marginTop: '0.75rem' }}>

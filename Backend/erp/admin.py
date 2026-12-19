@@ -49,6 +49,7 @@ from .models import (
     StorePurchaseOrder, StorePurchaseOrderItem, StorePurchaseRequest, StorePurchaseRequestItem,
     StoreMaterialIn, StoreDailyIssue,
     StoreMaterialReturn, StoreRequisition, StoreStockAdjustment,
+    ContainerSheet, ContainerSheetPhoto,
 )
 
 
@@ -565,6 +566,29 @@ class StoreStockAdjustmentAdmin(BaseModelAdmin):
     list_select_related = ['item', 'logged_by', 'approved_by']
     list_filter = ['adjustment_type', 'status', 'created_at']
     search_fields = ['adjustment_no', 'item__item_name', 'reason']
+
+
+class ContainerSheetPhotoInline(admin.TabularInline):
+    model = ContainerSheetPhoto
+    extra = 0
+    readonly_fields = ['captured_at', 'updated_at']
+
+
+@admin.register(ContainerSheet)
+class ContainerSheetAdmin(BaseModelAdmin):
+    list_display = ['container_no', 'production_unit', 'buyer_pi', 'inspection_date', 'status', 'download_count', 'created_by', 'created_at']
+    list_select_related = ['production_unit', 'buyer', 'buyer_pi', 'created_by']
+    list_filter = ['status', 'production_unit', 'inspection_date']
+    search_fields = ['container_no', 'seal_no', 'vehicle_no', 'buyer_pi__pi_no', 'buyer__name']
+    inlines = [ContainerSheetPhotoInline]
+
+
+@admin.register(ContainerSheetPhoto)
+class ContainerSheetPhotoAdmin(BaseModelAdmin):
+    list_display = ['sheet', 'section_key', 'label', 'slot_key', 'sequence_order', 'uploaded_by', 'captured_at']
+    list_select_related = ['sheet', 'uploaded_by']
+    list_filter = ['section_key']
+    search_fields = ['sheet__container_no', 'label', 'slot_key']
 
 
 # ──────────────────────────────────── Global Audit Log Admin Registration ────────────────────────────────────

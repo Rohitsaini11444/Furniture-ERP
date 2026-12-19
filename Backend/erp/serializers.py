@@ -18,8 +18,10 @@ from .models import (
     GateInwardReceipt, SupplierDebitNote, SupplierTaxInvoice, SupplierTaxInvoiceItem, SupplierDebitNoteItem,
     StoreItemCategory, StoreItem, StoreItemRateHistory, ContractorPerson, StorePurchaseOrder, StorePurchaseOrderItem, StoreMaterialIn, StoreDailyIssue, StoreMaterialReturn, StoreItemStatus, normalize_store_item_status,
     StoreRequisition, StoreStockAdjustment, StorePurchaseRequest, StorePurchaseRequestItem, StorePurchaseRequestItemStatus,
-    Notification, AuditLog
+    Notification, AuditLog,
+    ContainerSheet, ContainerSheetPhoto, ContainerSheetStatus,
 )
+from .vcif_constants import VCIF_SECTIONS, VCIF_SLOT_MAP, VCIF_REQUIRED_SLOTS_COUNT
 
 
 # ─────────────────────────────── Quantity & Unit Validation Helpers ──────────────────────────────────────
@@ -3406,6 +3408,110 @@ class AuditLogSerializer(serializers.ModelSerializer):
         if obj.user:
             return obj.user.get_full_name() or obj.user.username
         return obj.username or "System"
+
+
+# ─────────────────────────────── VCIF Container Inspection Sheet Serializers ───────────────────────────────
+
+def _sheet_photo_counts(obj):
+    photos = list(obj.photos.all())
+    total_uploaded = len(photos)
+    required_uploaded = sum(
+        1 for p in photos
+        if VCIF_SLOT_MAP.get(p.slot_key, {}).get('required', False)
+    )
+    return total_uploaded, required_uploaded
+
+
+class ContainerSheetPhotoSerializer(serializers.ModelSerializer):
+    image = RelativeImageField(read_only=True)
+    uploaded_by_name = serializers.SerializerMethodField()
+    required = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ContainerSheetPhoto
+        fields = [
+            'id', 'slot_key', 'section_key', 'label', 'sequence_order',
+            'image', 'notes', 'uploaded_by', 'uploaded_by_name',
+            'required', 'captured_at', 'updated_at',
+        ]
+
+    def get_uploaded_by_name(self, obj):
+        if obj.uploaded_by:
+            return obj.uploaded_by.get_full_name() or obj.uploaded_by.username
+        return ""
+
+    def get_required(self, obj):
+        return VCIF_SLOT_MAP.get(obj.slot_key, {}).get('required', False)
+
+
+class ContainerSheetListSerializer(serializers.ModelSerializer):
+    unit_name = serializers.CharField(source='production_unit.name', read_only=True)
+    unit_code = serializers.CharField(source='production_unit.unit_code', read_only=True)
+    buyer_name = serializers.CharField(source='buyer.name', read_only=True)
+    buyer_pi_no = serializers.CharField(source='buyer_pi.pi_no', read_only=True)
+    created_by_name = serializers.SerializerMethodField()
+    submitted_by_name = serializers.SerializerMethodField()
+    last_downloaded_by_name = serializers.SerializerMethodField()
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    photo_count = serializers.SerializerMethodField()
+    required_photo_count = serializers.SerializerMethodField()
+    total_required_slots = serializers.SerializerMethodField()
+    preview_image = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ContainerSheet
+        fields = [
+            'id', 'container_no', 'seal_no', 'vehicle_no',
+            'buyer', 'buyer_name', 'buyer_pi', 'buyer_pi_no',
+            'production_unit', 'unit_name', 'unit_code',
+            'inspection_date', 'status', 'status_display', 'remarks',
+            'created_by', 'created_by_name',
+            'submitted_by', 'submitted_by_name', 'submitted_at',
+            'last_downloaded_by', 'last_downloaded_by_name', 'last_downloaded_at',
+            'download_count', 'photo_count', 'required_photo_count',
+            'total_required_slots', 'preview_image', 'created_at', 'updated_at',
+        ]
+
+    def get_created_by_name(self, obj):
+        if obj.created_by:
+            return obj.created_by.get_full_name() or obj.created_by.username
+        return ""
+
+    def get_submitted_by_name(self, obj):
+        if obj.submitted_by:
+            return obj.submitted_by.get_full_name() or obj.submitted_by.username
+        return ""
+
+    def get_last_downloaded_by_name(self, obj):
+        if obj.last_downloaded_by:
+            return obj.last_downloaded_by.get_full_name() or obj.last_downloaded_by.username
+        return ""
+
+    def get_photo_count(self, obj):
+        return _sheet_photo_counts(obj)[0]
+
+    def get_required_photo_count(self, obj):
+        return _sheet_photo_counts(obj)[1]
+
+    def get_total_required_slots(self, obj):
+        return VCIF_REQUIRED_SLOTS_COUNT
+
+    def get_preview_image(self, obj):
+        photos = list(obj.photos.all())
+        if photos and photos[0].image:
+            return to_relative_media_url(photos[0].image)
+        return None
+
+
+class ContainerSheetSerializer(ContainerSheetListSerializer):
+    photos = ContainerSheetPhotoSerializer(many=True, read_only=True)
+    sections_schema = serializers.SerializerMethodField()
+
+    class Meta(ContainerSheetListSerializer.Meta):
+        fields = ContainerSheetListSerializer.Meta.fields + ['photos', 'sections_schema']
+
+    def get_sections_schema(self, obj):
+        return VCIF_SECTIONS
 
 
 

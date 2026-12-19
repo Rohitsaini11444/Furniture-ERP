@@ -28,7 +28,11 @@ function Login() {
     e.preventDefault();
     const result = await login(form.username, form.password);
     if (result.success) {
-      navigate(from, { replace: true });
+      if (result.user?.role === 'dispatcher' && (from === '/' || !from)) {
+        navigate('/container-sheets', { replace: true });
+      } else {
+        navigate(from, { replace: true });
+      }
     }
   };
 

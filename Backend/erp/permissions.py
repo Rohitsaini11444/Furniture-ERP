@@ -159,3 +159,33 @@ class IsStorePersonnelManager(BasePermission):
         )
 
 
+class IsContainerSheetUser(BasePermission):
+    """Allow access to Admin, Dispatcher, Supervisor, or Merchant users for VCIF Container Sheets."""
+    message = "Access restricted to Admin, Dispatcher, Supervisor, or Merchant users."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        return bool(
+            user.role in ('admin', 'dispatcher', 'supervisor', 'merchant') or
+            user.is_superuser or
+            user.is_staff
+        )
+
+
+class IsContainerSheetOffice(BasePermission):
+    """Allow office management actions (Excel export/download, delete) for Admin, Supervisor, or Merchant."""
+    message = "Access restricted to Admin, Supervisor, or Merchant users."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        return bool(
+            user.role in ('admin', 'supervisor', 'merchant') or
+            user.is_superuser or
+            user.is_staff
+        )
+
+

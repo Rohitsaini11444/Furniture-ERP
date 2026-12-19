@@ -35,6 +35,8 @@ import StoreMaterialInPage from './pages/StoreMaterialInPage';
 import StoreDailyIssuePage from './pages/StoreDailyIssuePage';
 import TallyPortal from './pages/TallyPortal';
 import AuditTrailPage from './pages/AuditTrailPage';
+import ContainerSheets from './pages/ContainerSheets';
+import ContainerSheetDetail from './pages/ContainerSheetDetail';
 import Breadcrumbs from './components/Breadcrumbs';
 
 import pinkcityLogo from "./assets/pinkcity_logo.png";
@@ -46,6 +48,7 @@ const ROLE_COLORS = {
   store_manager:  '#ea580c',
   tally_operator: '#0f766e',
   merchant:       '#ec4899',
+  dispatcher:     '#0d9488',
 };
 
 const formatRoleLabel = (role) =>
@@ -56,7 +59,7 @@ const formatRoleLabel = (role) =>
     .join(' ');
 
 function Navbar() {
-  const { user, setUser, logout, isAdmin, isSandingSupervisor, isContractor } = useAuth();
+  const { user, setUser, logout, isAdmin, isSandingSupervisor, isContractor, isDispatcher } = useAuth();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
@@ -148,6 +151,8 @@ function Navbar() {
             phone: res.data.phone,
             role: res.data.role,
             batch_category: res.data.batch_category,
+            production_unit: res.data.production_unit,
+            production_unit_name: res.data.production_unit_name,
             supervisor_name: res.data.supervisor_name,
             profile_image: res.data.profile_image,
           };
@@ -674,26 +679,28 @@ function Navbar() {
           }}
         >
           {/* Mobile Search Trigger Icon */}
-          <button 
-            type="button" 
-            className="navbar-search-btn"
-            onClick={handleOpenSearch}
-            aria-label="Open Search"
-            style={{
-              background: 'none',
-              border: 'none',
-              cursor: 'pointer',
-              padding: '6px',
-              color: '#8b5a2b',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: '50%',
-              transition: 'background-color 0.2s'
-            }}
-          >
-            <Search size={22} color="#8b5a2b" />
-          </button>
+          {!isDispatcher && (
+            <button 
+              type="button" 
+              className="navbar-search-btn"
+              onClick={handleOpenSearch}
+              aria-label="Open Search"
+              style={{
+                background: 'none',
+                border: 'none',
+                cursor: 'pointer',
+                padding: '6px',
+                color: '#8b5a2b',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                borderRadius: '50%',
+                transition: 'background-color 0.2s'
+              }}
+            >
+              <Search size={22} color="#8b5a2b" />
+            </button>
+          )}
 
           {/* Mobile Notification Bell */}
           {renderBell(notifRefMobile, "navbar-mobile-bell-container")}
@@ -984,7 +991,8 @@ function Navbar() {
         {/* ── Standard Desktop Navbar Menu & Mobile Drawer Menu ── */}
         <div className={`navbar-menu ${mobileMenuOpen ? 'is-open' : ''}`}>
           
-          {/* Centered Desktop Search Bar (Hidden on Mobile) */}
+          {/* Centered Desktop Search Bar (Hidden on Mobile & Dispatcher) */}
+          {!isDispatcher && (
           <div className="navbar-search-wrapper desktop-only" ref={searchRef} style={{ position: 'relative', flex: '1 1 450px', maxWidth: '680px', margin: '0 auto' }}>
             <Search size={16} color="#94a3b8" className="navbar-search-icon" />
             <input
@@ -1124,6 +1132,7 @@ function Navbar() {
               })}
             </div>
           </div>
+          )}
 
           {/* Desktop Actions & User Section */}
           <div className="navbar-actions">
@@ -1545,7 +1554,8 @@ function Footer() {
 }
 
 function AppLayout() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
+  const isDispatcher = user?.role === 'dispatcher';
   const location = useLocation();
   const isLogin = location.pathname === '/login';
 
@@ -1624,12 +1634,35 @@ function AppLayout() {
       )}
       {isAuthenticated && !isLogin && <Navbar />}
       <main className={isLogin ? '' : 'container'}>
-        {isAuthenticated && !isLogin && <Breadcrumbs />}
+        {isAuthenticated && !isLogin && !isDispatcher && <Breadcrumbs />}
         <div key={location.pathname} className="page-transition-wrapper">
           <Routes location={location}>
             <Route path="/login" element={<Login />} />
 
-            <Route path="/" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+            <Route
+              path="/"
+              element={
+                <ProtectedRoute>
+                  {isDispatcher ? <Navigate to="/container-sheets" replace /> : <Dashboard />}
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/container-sheets"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'dispatcher', 'supervisor', 'merchant']}>
+                  <ContainerSheets />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/container-sheets/:id"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'dispatcher', 'supervisor', 'merchant']}>
+                  <ContainerSheetDetail />
+                </ProtectedRoute>
+              }
+            />
             <Route path="/samples" element={<ProtectedRoute allowedRoles={['admin']}><Samples /></ProtectedRoute>} />
             <Route path="/samples/view/:id" element={<ProtectedRoute allowedRoles={['admin']}><SampleDetail /></ProtectedRoute>} />
             <Route path="/samples/:id" element={<ProtectedRoute allowedRoles={['admin']}><Samples /></ProtectedRoute>} />

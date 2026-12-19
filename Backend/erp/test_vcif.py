@@ -1,0 +1,171 @@
+import io
+import os
+import shutil
+import tempfile
+
+import openpyxl
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
+from PIL import Image as PILImage
+from rest_framework import status
+from rest_framework.test import APITestCase
+
+from .models import (
+    AuditLog,
+    ContainerSheet,
+    ContainerSheetPhoto,
+    ContainerSheetStatus,
+    Notification,
+    ProductionUnit,
+    RoleChoices,
+    User,
+)
+
+
+def _make_jpeg_bytes(color=(180, 120, 60), size=(600, 800)):
+    img = PILImage.new('RGB', size, color=color)
+    buf = io.BytesIO()
+    img.save(buf, format='JPEG')
+    buf.seek(0)
+    return buf.getvalue()
+
+
+class VCIFContainerSheetTests(APITestCase):
+    def setUp(self):
+        self.temp_media = tempfile.mkdtemp(prefix='vcif_test_media_')
+        self.override = override_settings(MEDIA_ROOT=self.temp_media)
+        self.override.enable()
+
+        self.unit1 = ProductionUnit.objects.create(name='Unit 01', unit_code='U01')
+        self.unit2 = ProductionUnit.objects.create(name='Unit 02', unit_code='U02')
+
+        self.admin = User.objects.create_user(
+            username='office_admin',
+            password='password123',
+            role=RoleChoices.ADMIN,
+        )
+        self.dispatcher1 = User.objects.create_user(
+            username='disp_u1',
+            password='password123',
+            role=RoleChoices.DISPATCHER,
+            production_unit=self.unit1,
+            first_name='Ramesh',
+        )
+        self.dispatcher2 = User.objects.create_user(
+            username='disp_u2',
+            password='password123',
+            role=RoleChoices.DISPATCHER,
+            production_unit=self.unit2,
+        )
+
+    def tearDown(self):
+        self.override.disable()
+        shutil.rmtree(self.temp_media, ignore_errors=True)
+
+    def test_login_includes_dispatcher_unit(self):
+        resp = self.client.post('/api/auth/login/', {'username': 'disp_u1', 'password': 'password123'})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['user']['role'], 'dispatcher')
+        self.assertEqual(resp.data['user']['production_unit'], self.unit1.id)
+        self.assertEqual(resp.data['user']['production_unit_name'], 'Unit 01')
+
+    def test_dispatcher_capture_swap_submit_and_office_excel_export(self):
+        # 1. Dispatcher 1 creates a new sheet (defaults to unit1 & uppercase container_no)
+        self.client.force_authenticate(user=self.dispatcher1)
+        create_resp = self.client.post('/api/container-sheets/', {
+            'container_no': 'ecmu 749554 7',
+            'seal_no': 'SL9912',
+        })
+        self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
+        sheet_id = create_resp.data['id']
+        self.assertEqual(create_resp.data['container_no'], 'ECMU 749554 7')
+        self.assertEqual(create_resp.data['production_unit'], self.unit1.id)
+
+        # 2. Dispatcher 2 (different unit) cannot see Dispatcher 1's sheet
+        self.client.force_authenticate(user=self.dispatcher2)
+        list_u2 = self.client.get('/api/container-sheets/')
+        self.assertEqual(list_u2.status_code, status.HTTP_200_OK)
+        results_u2 = list_u2.data['results'] if isinstance(list_u2.data, dict) else list_u2.data
+        ids_u2 = [item['id'] for item in results_u2]
+        self.assertNotIn(sheet_id, ids_u2)
+
+        # 3. Dispatcher 1 uploads photos to required & optional slots
+        self.client.force_authenticate(user=self.dispatcher1)
+        for slot_key, color in [
+            ('overview_left', (200, 50, 50)),
+            ('overview_right', (50, 200, 50)),
+            ('floor_moisture_1', (50, 50, 200)),
+            ('floor_moisture_7', (120, 120, 120)),
+            ('stacking_gate_closed', (20, 20, 20)),
+        ]:
+            img_file = SimpleUploadedFile('cam.jpg', _make_jpeg_bytes(color=color), content_type='image/jpeg')
+            up = self.client.post(f'/api/container-sheets/{sheet_id}/upload-photo/', {
+                'slot_key': slot_key,
+                'image': img_file,
+            }, format='multipart')
+            self.assertEqual(up.status_code, status.HTTP_200_OK)
+
+        sheet = ContainerSheet.objects.get(id=sheet_id)
+        self.assertEqual(sheet.photos.count(), 5)
+
+        # Replacing overview_left deletes old file and updates image cleanly
+        old_path = ContainerSheetPhoto.objects.get(sheet=sheet, slot_key='overview_left').image.path
+        self.assertTrue(os.path.exists(old_path))
+        replacement = SimpleUploadedFile('cam2.jpg', _make_jpeg_bytes(color=(10, 10, 10)), content_type='image/jpeg')
+        rep_resp = self.client.post(f'/api/container-sheets/{sheet_id}/upload-photo/', {
+            'slot_key': 'overview_left',
+            'image': replacement,
+        }, format='multipart')
+        self.assertEqual(rep_resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(os.path.exists(old_path))
+
+        # 4. Submit notifies admin
+        sub_resp = self.client.post(f'/api/container-sheets/{sheet_id}/submit/')
+        self.assertEqual(sub_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(sub_resp.data['sheet']['status'], ContainerSheetStatus.SUBMITTED)
+        self.assertTrue(
+            Notification.objects.filter(user=self.admin, title='VCIF Container Sheet Ready').exists()
+        )
+
+        # Dispatcher cannot download office Excel directly
+        forb_resp = self.client.get(f'/api/container-sheets/{sheet_id}/export-excel/')
+        self.assertEqual(forb_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 5. Office admin swaps two photos and downloads exact 2-sheet VCIF Excel
+        self.client.force_authenticate(user=self.admin)
+        swap_resp = self.client.post(f'/api/container-sheets/{sheet_id}/swap-photos/', {
+            'from_slot_key': 'overview_left',
+            'to_slot_key': 'overview_right',
+        })
+        self.assertEqual(swap_resp.status_code, status.HTTP_200_OK)
+
+        exp_resp = self.client.get(f'/api/container-sheets/{sheet_id}/export-excel/')
+        self.assertEqual(exp_resp.status_code, status.HTTP_200_OK)
+        self.assertIn('VCIF_Container_#_ECMU_749554_7.xlsx', exp_resp['Content-Disposition'])
+
+        sheet.refresh_from_db()
+        self.assertEqual(sheet.status, ContainerSheetStatus.DOWNLOADED)
+        self.assertEqual(sheet.download_count, 1)
+        self.assertTrue(AuditLog.objects.filter(object_id=str(sheet.id), action='EXPORT').exists())
+
+        # Verify generated Excel workbook structure & embedded images
+        wb = openpyxl.load_workbook(io.BytesIO(exp_resp.content))
+        self.assertEqual(wb.sheetnames, ['Container Inspection images', 'Help Sheet'])
+
+        ws1 = wb['Container Inspection images']
+        self.assertEqual(
+            ws1['A1'].value,
+            'Container Overview Pictures - Rust/damage container received, report immediately to INBO office (QA & Sourcing)',
+        )
+        self.assertEqual(ws1['A2'].value, 'Container left side ')
+        self.assertEqual(ws1['D16'].value, 'Gate Closed')
+        # Optional slot C7 was uploaded (floor_moisture_7), so C7 should be labeled Picture 7 while D7 stays blank
+        self.assertEqual(ws1['C7'].value, 'Picture 7')
+        self.assertIsNone(ws1['D7'].value)
+        self.assertEqual(len(ws1._images), 5)
+
+        ws2 = wb['Help Sheet']
+        self.assertEqual(ws2['A1'].value, 'FLOOR (INSIDE)')
+        self.assertEqual(ws2['A4'].value, 'Key Activities')
+        self.assertEqual(ws2['A22'].value, 'Goods should be delivered at destination in selable condition')
+        self.assertEqual(len(ws2._images), 1)

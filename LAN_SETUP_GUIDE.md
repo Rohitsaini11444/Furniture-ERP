@@ -97,3 +97,26 @@ If you ever want zero internet dependency even for Git:
 powershell -ExecutionPolicy Bypass -File .\scripts\init-offline-git-remote.ps1 -BareRepoPath "D:\ERP-Git-Server\Furniture-ERP.git"
 ```
 Then push to `lan` instead of `origin` and clone `C:\ERP-Live` from that bare repo path.
+
+---
+
+## 7. Connecting Remote Factory Dispatchers via Cloudflare Tunnel (`cloudflared`)
+
+For factory units located 5–10 km away from the main office (on mobile 4G/5G or separate broadband), expose the live LAN ERP over HTTPS using **Cloudflare Tunnel** — no router port forwarding needed and all 9 units share the same single PostgreSQL database and `MEDIA_ROOT`.
+
+1. **Install `cloudflared` on the office ERP server PC:**
+   ```powershell
+   winget install --id Cloudflare.cloudflared
+   ```
+2. **Allow the tunnel hostname in `C:\ERP-Live\Backend\.env`:**
+   * **Named permanent tunnel (recommended, e.g. `erp.yourcompany.com`):**
+     ```env
+     ALLOWED_HOSTS=127.0.0.1,localhost,192.168.1.50,erp.yourcompany.com
+     CSRF_TRUSTED_ORIGINS=http://127.0.0.1:8000,http://localhost:8000,http://192.168.1.50:8000,https://erp.yourcompany.com
+     TRUST_PROXY_HEADERS=True
+     ```
+   * **Quick test tunnel (`trycloudflare.com`):**
+     Run `.\scripts\start-cloudflared.ps1`, copy the printed `https://....trycloudflare.com` URL, and add its hostname/origin to `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`.
+3. **Run `start-lan-server.bat` + `.\scripts\start-cloudflared.ps1 -TunnelName <your-tunnel>`:**
+   * Office staff continue opening `http://<SERVER-LAN-IP>:8000`.
+   * Factory dispatchers open `https://erp.yourcompany.com` on their phone browser and log in with their `dispatcher` account.

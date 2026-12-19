@@ -212,6 +212,9 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = 104857600  # 100 MB
 
 # Production Security Settings (Enabled when DEBUG is False)
 ENABLE_HTTPS = os.environ.get('ENABLE_HTTPS', 'False').lower() in ('true', '1', 't', 'yes')
+TRUST_PROXY_HEADERS = os.environ.get('TRUST_PROXY_HEADERS', 'True').lower() in ('true', '1', 't', 'yes')
+if TRUST_PROXY_HEADERS:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 if not DEBUG:
     X_FRAME_OPTIONS = 'DENY'
     SECURE_CONTENT_TYPE_NOSNIFF = True

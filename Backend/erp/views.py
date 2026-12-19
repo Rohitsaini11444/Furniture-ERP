@@ -60,13 +60,17 @@ from .models import (
     StorePurchaseRequestUrgency, StorePurchaseRequestStatus, StorePurchaseRequestItemStatus,
     SupplierDebitNoteItem, SupplierPO, SupplierPOItem, SupplierPOItemDefect,
     SupplierPOItemDefectImage, SupplierTaxInvoice, SupplierTaxInvoiceItem,
-    UnitWorkReallocation, User, UserSession, AuditLog, AuditAction
+    UnitWorkReallocation, User, UserSession, AuditLog, AuditAction,
+    ContainerSheet, ContainerSheetPhoto, ContainerSheetStatus,
 )
+from .vcif_constants import VCIF_SECTIONS, VCIF_SLOT_MAP, VCIF_REQUIRED_SLOTS_COUNT
+from .vcif_exporter import generate_vcif_excel_bytes
 from .pagination import OptionalPagination
 from .permissions import (
     IsAdmin, IsAdminOrSandingSupervisor, IsAdminOrSupervisor,
     IsContractor, IsSandingSupervisor, IsStoreManager, IsStoreOrTally, IsSupervisor, IsSupplierManager,
-    IsStorePersonnelManager, IsTallyOperator
+    IsStorePersonnelManager, IsTallyOperator,
+    IsContainerSheetUser, IsContainerSheetOffice,
 )
 from .tally_sync import (
     DEFAULT_TALLY_PURCHASE_LEDGER,
@@ -116,7 +120,8 @@ from .serializers import (
     SupplierPOListSerializer, SupplierPOSerializer, SupplierSerializer,
     SupplierTaxInvoiceItemSerializer, SupplierTaxInvoiceSerializer,
     UnitWorkReallocationSerializer, UserMinimalSerializer, UserSerializer,
-    UserSessionSerializer, AuditLogSerializer, parse_and_validate_qty
+    UserSessionSerializer, AuditLogSerializer, parse_and_validate_qty,
+    ContainerSheetListSerializer, ContainerSheetSerializer, ContainerSheetPhotoSerializer,
 )
 
 
@@ -271,6 +276,8 @@ class LoginView(APIView):
                 'email': user.email,
                 'role': user.role,
                 'batch_category': user.batch_category,
+                'production_unit': user.production_unit_id,
+                'production_unit_name': user.production_unit.name if user.production_unit else None,
                 'supervisor_id': user.supervisor_id,
                 'profile_image': request.build_absolute_uri(user.profile_image.url) if user.profile_image else None,
             }
@@ -10401,5 +10408,375 @@ class StoreTallyMasterImportView(APIView):
             'stats': stats,
             'mapping_summary': get_tally_mapping_summary(),
         })
+
+
+# ─────────────────────────────── VCIF Container Inspection Sheet ViewSet ──────────────────────────────────
+
+def _compress_uploaded_inspection_image(uploaded_file):
+    """
+    Normalizes EXIF rotation and converts any phone/desktop image into an optimized JPEG
+    (max 1600px on longest side) so MEDIA_ROOT storage stays compact across all 9 units.
+    """
+    from PIL import ImageOps
+    pil_img = PILImage.open(uploaded_file)
+    pil_img = ImageOps.exif_transpose(pil_img)
+    if pil_img.mode not in ('RGB',):
+        pil_img = pil_img.convert('RGB')
+    pil_img.thumbnail((1600, 1600), PILImage.Resampling.LANCZOS)
+    buf = BytesIO()
+    pil_img.save(buf, format='JPEG', quality=86, optimize=True)
+    buf.seek(0)
+    return ContentFile(buf.getvalue(), name=f"{uuid.uuid4().hex}.jpg")
+
+
+def _safe_delete_image_file(image_field):
+    if not image_field:
+        return
+    try:
+        storage = image_field.storage
+        name = image_field.name
+        if name and storage.exists(name):
+            storage.delete(name)
+    except Exception:
+        pass
+
+
+class ContainerSheetViewSet(viewsets.ModelViewSet):
+    """
+    CRUD + mobile slot-by-slot photo upload + VCIF 2-sheet Excel export.
+    Accessible to Dispatchers (mobile capture) and Office staff (Admin, Supervisor, Merchant).
+    """
+    permission_classes = [IsAuthenticated, IsContainerSheetUser]
+
+    def get_permissions(self):
+        if self.action in ('export_excel',):
+            return [IsAuthenticated(), IsContainerSheetOffice()]
+        return [IsAuthenticated(), IsContainerSheetUser()]
+
+    def get_serializer_class(self):
+        if self.action == 'list':
+            return ContainerSheetListSerializer
+        return ContainerSheetSerializer
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = (
+            ContainerSheet.objects
+            .select_related('buyer', 'buyer_pi', 'production_unit', 'created_by', 'submitted_by', 'last_downloaded_by')
+            .prefetch_related('photos', 'photos__uploaded_by')
+            .order_by('-created_at')
+        )
+
+        # Dispatchers only see their factory unit's sheets or sheets they created
+        if user.role == 'dispatcher':
+            if user.production_unit_id:
+                qs = qs.filter(Q(production_unit_id=user.production_unit_id) | Q(created_by=user))
+            else:
+                qs = qs.filter(created_by=user)
+
+        status_param = self.request.query_params.get('status')
+        if status_param:
+            qs = qs.filter(status=status_param)
+
+        unit_param = self.request.query_params.get('production_unit')
+        if unit_param:
+            qs = qs.filter(production_unit_id=unit_param)
+
+        buyer_param = self.request.query_params.get('buyer')
+        if buyer_param:
+            qs = qs.filter(buyer_id=buyer_param)
+
+        date_from = self.request.query_params.get('date_from')
+        if date_from:
+            qs = qs.filter(inspection_date__gte=date_from)
+
+        date_to = self.request.query_params.get('date_to')
+        if date_to:
+            qs = qs.filter(inspection_date__lte=date_to)
+
+        search = (self.request.query_params.get('search') or '').strip()
+        if search:
+            qs = qs.filter(
+                Q(container_no__icontains=search) |
+                Q(seal_no__icontains=search) |
+                Q(vehicle_no__icontains=search) |
+                Q(buyer__name__icontains=search) |
+                Q(buyer_pi__pi_no__icontains=search) |
+                Q(production_unit__name__icontains=search) |
+                Q(created_by__first_name__icontains=search) |
+                Q(created_by__username__icontains=search)
+            )
+
+        return qs
+
+    def perform_create(self, serializer):
+        user = self.request.user
+        container_no = (serializer.validated_data.get('container_no') or '').strip().upper()
+        unit = serializer.validated_data.get('production_unit') or user.production_unit
+        buyer_pi = serializer.validated_data.get('buyer_pi')
+        buyer = serializer.validated_data.get('buyer') or (buyer_pi.buyer if buyer_pi else None)
+        serializer.save(
+            container_no=container_no,
+            production_unit=unit,
+            buyer=buyer,
+            created_by=user,
+        )
+
+    def perform_update(self, serializer):
+        extra = {}
+        if 'container_no' in serializer.validated_data:
+            extra['container_no'] = (serializer.validated_data.get('container_no') or '').strip().upper()
+        buyer_pi = serializer.validated_data.get('buyer_pi')
+        if buyer_pi and 'buyer' not in serializer.validated_data and not serializer.instance.buyer_id:
+            extra['buyer'] = buyer_pi.buyer
+        serializer.save(**extra)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if request.user.role == 'dispatcher':
+            if instance.status != ContainerSheetStatus.DRAFT or instance.created_by_id != request.user.id:
+                return Response(
+                    {'detail': 'Dispatchers can only delete their own in-progress draft sheets.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+        elif request.user.role not in ('admin', 'supervisor', 'merchant') and not request.user.is_superuser:
+            return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+
+        photos = list(instance.photos.all())
+        response = super().destroy(request, *args, **kwargs)
+        for p in photos:
+            _safe_delete_image_file(p.image)
+        return response
+
+    @action(detail=False, methods=['get'], url_path='schema')
+    def schema(self, request):
+        return Response({
+            'sections': VCIF_SECTIONS,
+            'required_slots_count': VCIF_REQUIRED_SLOTS_COUNT,
+        })
+
+    @action(detail=True, methods=['post'], url_path='upload-photo')
+    def upload_photo(self, request, pk=None):
+        sheet = self.get_object()
+        slot_key = (request.data.get('slot_key') or '').strip()
+        slot_meta = VCIF_SLOT_MAP.get(slot_key)
+        if not slot_meta:
+            return Response(
+                {'detail': f"Invalid inspection photo slot '{slot_key}'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        uploaded = request.FILES.get('image')
+        if not uploaded:
+            return Response(
+                {'detail': 'Please capture or select an image file.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            compressed_file = _compress_uploaded_inspection_image(uploaded)
+        except Exception:
+            return Response(
+                {'detail': 'Unable to read uploaded image. Please take the photo again.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        notes = (request.data.get('notes') or '').strip()[:255]
+        old_image_to_delete = None
+
+        with transaction.atomic():
+            existing = ContainerSheetPhoto.objects.filter(sheet=sheet, slot_key=slot_key).first()
+            if existing:
+                old_image_to_delete = existing.image
+                existing.section_key = slot_meta['section']
+                existing.label = slot_meta['label']
+                existing.sequence_order = slot_meta['sequence_order']
+                existing.notes = notes
+                existing.uploaded_by = request.user
+                existing.image = compressed_file
+                existing.save()
+                photo = existing
+            else:
+                photo = ContainerSheetPhoto.objects.create(
+                    sheet=sheet,
+                    slot_key=slot_key,
+                    section_key=slot_meta['section'],
+                    label=slot_meta['label'],
+                    sequence_order=slot_meta['sequence_order'],
+                    notes=notes,
+                    uploaded_by=request.user,
+                    image=compressed_file,
+                )
+            sheet.save(update_fields=['updated_at'])
+
+        if old_image_to_delete:
+            _safe_delete_image_file(old_image_to_delete)
+
+        sheet.refresh_from_db()
+        return Response({
+            'photo': ContainerSheetPhotoSerializer(photo, context={'request': request}).data,
+            'sheet': ContainerSheetSerializer(sheet, context={'request': request}).data,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['delete', 'post'], url_path='delete-photo')
+    def delete_photo(self, request, pk=None):
+        sheet = self.get_object()
+        slot_key = (request.query_params.get('slot_key') or request.data.get('slot_key') or '').strip()
+        if not slot_key:
+            return Response({'detail': 'slot_key is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        photo = ContainerSheetPhoto.objects.filter(sheet=sheet, slot_key=slot_key).first()
+        if not photo:
+            return Response({'detail': 'Photo not found in that slot.'}, status=status.HTTP_404_NOT_FOUND)
+
+        old_img = photo.image
+        photo.delete()
+        _safe_delete_image_file(old_img)
+        sheet.save(update_fields=['updated_at'])
+        sheet.refresh_from_db()
+        return Response({
+            'sheet': ContainerSheetSerializer(sheet, context={'request': request}).data,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='swap-photos')
+    def swap_photos(self, request, pk=None):
+        sheet = self.get_object()
+        from_key = (request.data.get('from_slot_key') or '').strip()
+        to_key = (request.data.get('to_slot_key') or '').strip()
+        if from_key not in VCIF_SLOT_MAP or to_key not in VCIF_SLOT_MAP:
+            return Response({'detail': 'Both from_slot_key and to_slot_key must be valid slots.'}, status=status.HTTP_400_BAD_REQUEST)
+        if from_key == to_key:
+            return Response({'sheet': ContainerSheetSerializer(sheet, context={'request': request}).data})
+
+        from_meta = VCIF_SLOT_MAP[from_key]
+        to_meta = VCIF_SLOT_MAP[to_key]
+
+        with transaction.atomic():
+            from_photo = ContainerSheetPhoto.objects.filter(sheet=sheet, slot_key=from_key).first()
+            to_photo = ContainerSheetPhoto.objects.filter(sheet=sheet, slot_key=to_key).first()
+            if not from_photo and not to_photo:
+                return Response({'detail': 'Neither selected slot has a photo.'}, status=status.HTTP_400_BAD_REQUEST)
+
+            if from_photo and to_photo:
+                # Temporary key avoids UniqueConstraint collision during swap
+                to_photo.slot_key = f"__swap_{uuid.uuid4().hex[:12]}"
+                to_photo.save(update_fields=['slot_key'])
+
+                from_photo.slot_key = to_meta['key']
+                from_photo.section_key = to_meta['section']
+                from_photo.label = to_meta['label']
+                from_photo.sequence_order = to_meta['sequence_order']
+                from_photo.save(update_fields=['slot_key', 'section_key', 'label', 'sequence_order'])
+
+                to_photo.slot_key = from_meta['key']
+                to_photo.section_key = from_meta['section']
+                to_photo.label = from_meta['label']
+                to_photo.sequence_order = from_meta['sequence_order']
+                to_photo.save(update_fields=['slot_key', 'section_key', 'label', 'sequence_order'])
+            elif from_photo:
+                from_photo.slot_key = to_meta['key']
+                from_photo.section_key = to_meta['section']
+                from_photo.label = to_meta['label']
+                from_photo.sequence_order = to_meta['sequence_order']
+                from_photo.save(update_fields=['slot_key', 'section_key', 'label', 'sequence_order'])
+            elif to_photo:
+                to_photo.slot_key = from_meta['key']
+                to_photo.section_key = from_meta['section']
+                to_photo.label = from_meta['label']
+                to_photo.sequence_order = from_meta['sequence_order']
+                to_photo.save(update_fields=['slot_key', 'section_key', 'label', 'sequence_order'])
+
+            sheet.save(update_fields=['updated_at'])
+
+        sheet.refresh_from_db()
+        return Response({
+            'sheet': ContainerSheetSerializer(sheet, context={'request': request}).data,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='submit')
+    def submit(self, request, pk=None):
+        sheet = self.get_object()
+        photo_count = sheet.photos.count()
+        if photo_count == 0:
+            return Response(
+                {'detail': 'Please upload at least one photo before submitting the container sheet.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        sheet.status = ContainerSheetStatus.SUBMITTED
+        sheet.submitted_by = request.user
+        sheet.submitted_at = timezone.now()
+        sheet.save(update_fields=['status', 'submitted_by', 'submitted_at', 'updated_at'])
+
+        unit_label = sheet.production_unit.name if sheet.production_unit else 'Factory'
+        submitter_name = request.user.get_full_name() or request.user.username
+        office_users = User.objects.filter(role__in=('admin', 'merchant'), is_active=True).exclude(id=request.user.id)
+        for recipient in office_users:
+            Notification.objects.create(
+                user=recipient,
+                title="VCIF Container Sheet Ready",
+                message=f"Container # {sheet.container_no} ({unit_label}) submitted by {submitter_name} with {photo_count} photos.",
+                category="orders",
+                link=f"/container-sheets/{sheet.id}",
+            )
+
+        sheet.refresh_from_db()
+        return Response({
+            'sheet': ContainerSheetSerializer(sheet, context={'request': request}).data,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='reopen')
+    def reopen(self, request, pk=None):
+        sheet = self.get_object()
+        sheet.status = ContainerSheetStatus.DRAFT
+        sheet.save(update_fields=['status', 'updated_at'])
+        sheet.refresh_from_db()
+        return Response({
+            'sheet': ContainerSheetSerializer(sheet, context={'request': request}).data,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['get'], url_path='export-excel')
+    def export_excel(self, request, pk=None):
+        sheet = self.get_object()
+        xlsx_bytes = generate_vcif_excel_bytes(sheet)
+
+        raw_no = (sheet.container_no or 'Container').strip()
+        safe_no = re.sub(r'[^A-Za-z0-9]+', '_', raw_no).strip('_') or 'Container'
+        filename = f"VCIF_Container_#_{safe_no}.xlsx"
+
+        sheet.download_count = (sheet.download_count or 0) + 1
+        sheet.last_downloaded_by = request.user
+        sheet.last_downloaded_at = timezone.now()
+        update_fields = ['download_count', 'last_downloaded_by', 'last_downloaded_at', 'updated_at']
+        if sheet.status == ContainerSheetStatus.SUBMITTED:
+            sheet.status = ContainerSheetStatus.DOWNLOADED
+            update_fields.append('status')
+        sheet.save(update_fields=update_fields)
+
+        try:
+            from .middleware import get_client_ip, get_user_agent
+            AuditLog.objects.create(
+                user=request.user,
+                username=request.user.get_full_name() or request.user.username,
+                user_role=request.user.role,
+                ip_address=get_client_ip(request),
+                user_agent=(get_user_agent(request) or '')[:500],
+                action=AuditAction.EXPORT,
+                module_name="VCIF Container Sheets",
+                model_name="Container Inspection Sheet",
+                object_id=str(sheet.id),
+                object_repr=f"VCIF Container # {sheet.container_no}",
+                file_info={'filename': filename, 'photo_count': sheet.photos.count()},
+            )
+        except Exception:
+            pass
+
+        response = HttpResponse(
+            xlsx_bytes,
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        response['Access-Control-Expose-Headers'] = 'Content-Disposition'
+        return response
 
 

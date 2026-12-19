@@ -1,11 +1,11 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import {
   Box, Boxes, FileText, ShoppingCart, Palette,
   Sparkles, Wrench, Package, Truck, Receipt, ArrowRight,
   Users, Layers, ClipboardList, ClipboardCheck, Warehouse,
   TrendingUp, TrendingDown, DollarSign, Activity, BarChart3,
-  PieChart, ShieldCheck, Plus, ExternalLink, Calendar, ArrowUpRight, ArrowDownRight
+  PieChart, ShieldCheck, Plus, ExternalLink, Calendar, ArrowUpRight, ArrowDownRight, FileSpreadsheet
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
@@ -21,6 +21,7 @@ const ALL_TILES = [
   { name: 'Production Pipeline',     icon: <Boxes size={28} />,         color: '#3b82f6', link: '/production-pipeline', roles: ['admin', 'supervisor', 'contractor'] },
   { name: 'Store Management',       icon: <Warehouse size={28} />,     color: '#ea580c', link: '/store-management',  roles: ['admin', 'store_manager'] },
   { name: 'Tally Operator Portal',  icon: <ClipboardCheck size={28} />, color: '#0f766e', link: '/tally-portal',      roles: ['admin', 'tally_operator'] },
+  { name: 'VCIF Container Sheets',  icon: <FileSpreadsheet size={28} />, color: '#0d9488', link: '/container-sheets', roles: ['admin', 'dispatcher', 'supervisor', 'merchant'] },
   { name: 'Suppliers Master',       icon: <Truck size={28} />,         color: '#0284c7', link: '/suppliers',         roles: ['admin', 'supervisor', 'store_manager', 'tally_operator'] },
   { name: 'Audit Trail Logs',       icon: <ShieldCheck size={28} />,   color: '#dc2626', link: '/audit-trail',       roles: ['admin'] },
   { name: 'Presentation & Tools',    icon: <Sparkles size={28} />,      color: '#8b5cf6', link: '/tools',             roles: ['admin'] },
@@ -577,7 +578,7 @@ function InteractiveRevenueChart({ monthlyData, startAnimation }) {
 }
 
 function Dashboard() {
-  const { user, isAdmin, isSupervisor, isContractor, isStoreManager, isSandingSupervisor } = useAuth();
+  const { user, isAdmin, isSupervisor, isContractor, isStoreManager, isSandingSupervisor, isDispatcher } = useAuth();
 
   const [startChartAnimation, setStartChartAnimation] = useState(false);
   const chartsGridRef = React.useRef(null);
@@ -695,6 +696,7 @@ function Dashboard() {
   const [tallyStats, setTallyStats] = useState(null);
 
   useEffect(() => {
+    if (user?.role === 'dispatcher') return;
     setLoading(true);
     if (user?.role === 'store_manager') {
       api.get('/store/stock-summary/')
@@ -772,6 +774,10 @@ function Dashboard() {
     { month: 'Aug', revenue: 36000, orders: 24 },
   ];
 
+  if (isDispatcher) {
+    return <Navigate to="/container-sheets" replace />;
+  }
+
   return (
     <div className="admin-dashboard-container smooth-fade-in">
       {/* Welcome & Executive Header */}
@@ -837,6 +843,9 @@ function Dashboard() {
               <Link to="/production-pipeline" className="quick-action-btn">
                 <Boxes size={16} color="#3b82f6" /> Production Pipeline
               </Link>
+              <Link to="/container-sheets" className="quick-action-btn">
+                <FileSpreadsheet size={16} color="#0d9488" /> VCIF Container Sheets
+              </Link>
             </>
           ) : (
             <>
@@ -848,6 +857,9 @@ function Dashboard() {
               </Link>
               <Link to="/pos/new" className="quick-action-btn">
                 <ClipboardList size={16} color="#14b8a6" /> Create Supplier PO
+              </Link>
+              <Link to="/container-sheets" className="quick-action-btn">
+                <FileSpreadsheet size={16} color="#0d9488" /> VCIF Container Sheets
               </Link>
               <Link to="/tools" className="quick-action-btn">
                 <Sparkles size={16} color="#8b5cf6" /> Generate PPT Presentation

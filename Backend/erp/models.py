@@ -19,6 +19,7 @@ class RoleChoices(models.TextChoices):
     STORE_MANAGER = 'store_manager', 'Store Manager'
     TALLY_OPERATOR = 'tally_operator', 'Tally Operator'
     MERCHANT = 'merchant', 'Merchant'
+    DISPATCHER = 'dispatcher', 'Dispatcher'
 
 
 class BatchCategory(models.TextChoices):
@@ -125,6 +126,10 @@ class User(AbstractUser):
     @property
     def is_contractor(self):
         return self.role == RoleChoices.CONTRACTOR
+
+    @property
+    def is_dispatcher(self):
+        return self.role == RoleChoices.DISPATCHER
 
 
 # ────────────────────────── Finish / Polish Catalog Model ───────────────────────────────────────────
@@ -2083,6 +2088,118 @@ class StoreStockAdjustment(models.Model):
     def __str__(self):
         return f"Adjustment #{self.adjustment_no} - {self.item.item_name} ({self.quantity_delta})"
 
+
+
+# ───────────────────────────── VCIF Container Inspection Sheet Models ──────────────────────────────────
+
+class ContainerSheetStatus(models.TextChoices):
+    DRAFT = 'draft', 'In Progress'
+    SUBMITTED = 'submitted', 'Ready for Download'
+    DOWNLOADED = 'downloaded', 'Downloaded'
+
+
+class ContainerSheet(models.Model):
+    """
+    Stores a factory container loading inspection sheet (VCIF).
+    Photos are uploaded slot-by-slot from the Dispatcher mobile UI and exported on demand
+    into the 2-sheet VCIF Excel workbook.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    container_no = models.CharField(max_length=60, db_index=True, verbose_name="Container No.")
+    seal_no = models.CharField(max_length=60, blank=True, null=True, verbose_name="Seal No.")
+    vehicle_no = models.CharField(max_length=60, blank=True, null=True, verbose_name="Vehicle / Truck No.")
+    buyer = models.ForeignKey(
+        Buyer,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='container_sheets',
+        verbose_name="Buyer",
+    )
+    buyer_pi = models.ForeignKey(
+        BuyerPI,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='container_sheets',
+        verbose_name="Buyer PI",
+    )
+    production_unit = models.ForeignKey(
+        ProductionUnit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='container_sheets',
+        verbose_name="Factory Unit",
+    )
+    inspection_date = models.DateField(default=timezone.localdate, db_index=True, verbose_name="Inspection Date")
+    status = models.CharField(
+        max_length=20,
+        choices=ContainerSheetStatus.choices,
+        default=ContainerSheetStatus.DRAFT,
+        db_index=True,
+    )
+    remarks = models.TextField(blank=True, null=True, verbose_name="Remarks / Damage Notes")
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='created_container_sheets',
+    )
+    submitted_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='submitted_container_sheets',
+    )
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    last_downloaded_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='downloaded_container_sheets',
+    )
+    last_downloaded_at = models.DateTimeField(null=True, blank=True)
+    download_count = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = "VCIF Container Sheet"
+        verbose_name_plural = "VCIF Container Sheets"
+
+    def __str__(self):
+        return f"VCIF Container # {self.container_no} ({self.get_status_display()})"
+
+
+class ContainerSheetPhoto(models.Model):
+    """Individual inspection image tied to one canonical VCIF Excel slot."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    sheet = models.ForeignKey(ContainerSheet, on_delete=models.CASCADE, related_name='photos')
+    slot_key = models.CharField(max_length=60, db_index=True)
+    section_key = models.CharField(max_length=40, db_index=True)
+    label = models.CharField(max_length=120)
+    sequence_order = models.PositiveIntegerField(default=0)
+    image = models.ImageField(upload_to='container_sheets/%Y/%m/', verbose_name="Inspection Image")
+    notes = models.CharField(max_length=255, blank=True, default='')
+    uploaded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
+    captured_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['sequence_order', 'captured_at']
+        verbose_name = "Container Sheet Photo"
+        verbose_name_plural = "Container Sheet Photos"
+        constraints = [
+            models.UniqueConstraint(fields=['sheet', 'slot_key'], name='unique_container_sheet_slot_photo'),
+        ]
+
+    def __str__(self):
+        return f"{self.sheet.container_no} — {self.label} ({self.slot_key})"
 
 
 # ───────────────────────────── Global Enterprise Audit Trail Model ──────────────────────────────────────

@@ -231,6 +231,15 @@ function getCrumbsForPath(pathname, isAdmin = false) {
   if (pathname === '/tally-portal') {
     return [{ label: 'Tally Operator Portal', path: '/tally-portal' }];
   }
+  if (pathname === '/container-sheets') {
+    return [{ label: 'VCIF Container Sheets', path: '/container-sheets' }];
+  }
+  if (pathname.startsWith('/container-sheets/')) {
+    return [
+      { label: 'VCIF Container Sheets', path: '/container-sheets' },
+      { label: 'Container Inspection Sheet' }
+    ];
+  }
 
   // Admin & Tools
   if (pathname === '/tools') {
