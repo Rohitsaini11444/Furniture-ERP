@@ -576,10 +576,10 @@ class ContainerSheetPhotoInline(admin.TabularInline):
 
 @admin.register(ContainerSheet)
 class ContainerSheetAdmin(BaseModelAdmin):
-    list_display = ['container_no', 'production_unit', 'buyer_pi', 'inspection_date', 'status', 'download_count', 'created_by', 'created_at']
+    list_display = ['container_no', 'seal_no', 'po_no', 'production_unit', 'buyer_pi', 'inspection_date', 'status', 'download_count', 'created_by', 'created_at']
     list_select_related = ['production_unit', 'buyer', 'buyer_pi', 'created_by']
     list_filter = ['status', 'production_unit', 'inspection_date']
-    search_fields = ['container_no', 'seal_no', 'vehicle_no', 'buyer_pi__pi_no', 'buyer__name']
+    search_fields = ['container_no', 'seal_no', 'po_no', 'carrier', 'vehicle_no', 'buyer_pi__pi_no', 'buyer__name']
     inlines = [ContainerSheetPhotoInline]
 
 

@@ -3461,7 +3461,7 @@ class ContainerSheetListSerializer(serializers.ModelSerializer):
     class Meta:
         model = ContainerSheet
         fields = [
-            'id', 'container_no', 'seal_no', 'vehicle_no',
+            'id', 'container_no', 'seal_no', 'po_no', 'carrier', 'vehicle_no',
             'buyer', 'buyer_name', 'buyer_pi', 'buyer_pi_no',
             'production_unit', 'unit_name', 'unit_code',
             'inspection_date', 'status', 'status_display', 'remarks',

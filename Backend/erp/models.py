@@ -2107,6 +2107,8 @@ class ContainerSheet(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     container_no = models.CharField(max_length=60, db_index=True, verbose_name="Container No.")
     seal_no = models.CharField(max_length=60, blank=True, null=True, verbose_name="Seal No.")
+    po_no = models.CharField(max_length=100, blank=True, null=True, db_index=True, verbose_name="PO No.")
+    carrier = models.CharField(max_length=100, blank=True, null=True, verbose_name="Carrier")
     vehicle_no = models.CharField(max_length=60, blank=True, null=True, verbose_name="Vehicle / Truck No.")
     buyer = models.ForeignKey(
         Buyer,

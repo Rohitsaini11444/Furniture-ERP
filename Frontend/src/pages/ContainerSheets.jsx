@@ -53,6 +53,8 @@ export default function ContainerSheets() {
   const [form, setForm] = useState({
     container_no: '',
     seal_no: '',
+    po_no: '',
+    carrier: '',
     vehicle_no: '',
     production_unit: user?.production_unit || '',
     buyer: '',
@@ -122,6 +124,8 @@ export default function ContainerSheets() {
     setForm({
       container_no: '',
       seal_no: '',
+      po_no: '',
+      carrier: '',
       vehicle_no: '',
       production_unit: user?.production_unit || '',
       buyer: '',
@@ -143,7 +147,9 @@ export default function ContainerSheets() {
     try {
       const payload = {
         container_no: form.container_no.trim().toUpperCase(),
-        seal_no: form.seal_no.trim() || null,
+        seal_no: form.seal_no.trim().toUpperCase() || null,
+        po_no: form.po_no.trim() || null,
+        carrier: form.carrier.trim().toUpperCase() || null,
         vehicle_no: form.vehicle_no.trim() || null,
         production_unit: form.production_unit || null,
         buyer: form.buyer || null,
@@ -353,6 +359,7 @@ export default function ContainerSheets() {
                       </div>
                       <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>
                         {s.unit_name || 'No Unit'} • {formatDate(s.inspection_date)}
+                        {s.po_no ? ` • PO: ${s.po_no}` : ''}
                       </div>
                     </div>
                     <span style={{
@@ -482,12 +489,35 @@ export default function ContainerSheets() {
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.85rem' }}>
               <div className="form-group">
-                <label className="form-label">Seal No. (Optional)</label>
+                <label className="form-label">Seal No.</label>
                 <input
                   type="text"
                   value={form.seal_no}
-                  onChange={(e) => setForm((p) => ({ ...p, seal_no: e.target.value }))}
-                  placeholder="Seal #"
+                  onChange={(e) => setForm((p) => ({ ...p, seal_no: e.target.value.toUpperCase() }))}
+                  placeholder="e.g. KLIK 21516184"
+                  className="form-input"
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">PO No.</label>
+                <input
+                  type="text"
+                  value={form.po_no}
+                  onChange={(e) => setForm((p) => ({ ...p, po_no: e.target.value }))}
+                  placeholder="e.g. 204269"
+                  className="form-input"
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.85rem' }}>
+              <div className="form-group">
+                <label className="form-label">Carrier (Optional)</label>
+                <input
+                  type="text"
+                  value={form.carrier}
+                  onChange={(e) => setForm((p) => ({ ...p, carrier: e.target.value.toUpperCase() }))}
+                  placeholder="e.g. HAPAG-LLOYD"
                   className="form-input"
                 />
               </div>
@@ -700,9 +730,9 @@ export default function ContainerSheets() {
                     >
                       <td>
                         <div style={{ fontWeight: 800, color: '#0f172a' }}>{s.container_no}</div>
-                        {(s.seal_no || s.vehicle_no) && (
+                        {(s.seal_no || s.po_no || s.vehicle_no) && (
                           <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
-                            {s.seal_no ? `Seal: ${s.seal_no}` : ''}{s.seal_no && s.vehicle_no ? ' • ' : ''}{s.vehicle_no || ''}
+                            {[s.seal_no ? `Seal: ${s.seal_no}` : null, s.po_no ? `PO: ${s.po_no}` : null, s.vehicle_no || null].filter(Boolean).join(' • ')}
                           </div>
                         )}
                       </td>

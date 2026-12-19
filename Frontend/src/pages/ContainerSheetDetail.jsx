@@ -369,6 +369,8 @@ export default function ContainerSheetDetail() {
     setEditForm({
       container_no: sheet.container_no || '',
       seal_no: sheet.seal_no || '',
+      po_no: sheet.po_no || '',
+      carrier: sheet.carrier || '',
       vehicle_no: sheet.vehicle_no || '',
       production_unit: sheet.production_unit || '',
       buyer: sheet.buyer || '',
@@ -385,7 +387,9 @@ export default function ContainerSheetDetail() {
     try {
       const payload = {
         container_no: (editForm.container_no || '').trim().toUpperCase(),
-        seal_no: (editForm.seal_no || '').trim() || null,
+        seal_no: (editForm.seal_no || '').trim().toUpperCase() || null,
+        po_no: (editForm.po_no || '').trim() || null,
+        carrier: (editForm.carrier || '').trim().toUpperCase() || null,
         vehicle_no: (editForm.vehicle_no || '').trim() || null,
         production_unit: editForm.production_unit || null,
         buyer: editForm.buyer || null,
@@ -497,6 +501,7 @@ export default function ContainerSheetDetail() {
                   <Calendar size={13} /> {sheet.inspection_date}
                 </span>
                 {sheet.seal_no && <span>Seal: <strong>{sheet.seal_no}</strong></span>}
+                {sheet.po_no && <span>PO: <strong>{sheet.po_no}</strong></span>}
                 {sheet.buyer_pi_no && <span>PI: <strong>{sheet.buyer_pi_no}</strong></span>}
               </div>
             </div>
@@ -1232,7 +1237,30 @@ export default function ContainerSheetDetail() {
                   <input
                     type="text"
                     value={editForm.seal_no || ''}
-                    onChange={(e) => setEditForm((p) => ({ ...p, seal_no: e.target.value }))}
+                    onChange={(e) => setEditForm((p) => ({ ...p, seal_no: e.target.value.toUpperCase() }))}
+                    placeholder="e.g. KLIK 21516184"
+                    className="form-input"
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">PO No.</label>
+                  <input
+                    type="text"
+                    value={editForm.po_no || ''}
+                    onChange={(e) => setEditForm((p) => ({ ...p, po_no: e.target.value }))}
+                    placeholder="e.g. 204269"
+                    className="form-input"
+                  />
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.75rem' }}>
+                <div className="form-group">
+                  <label className="form-label">Carrier</label>
+                  <input
+                    type="text"
+                    value={editForm.carrier || ''}
+                    onChange={(e) => setEditForm((p) => ({ ...p, carrier: e.target.value.toUpperCase() }))}
+                    placeholder="e.g. HAPAG-LLOYD"
                     className="form-input"
                   />
                 </div>

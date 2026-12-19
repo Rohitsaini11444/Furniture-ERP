@@ -74,11 +74,15 @@ class VCIFContainerSheetTests(APITestCase):
         self.client.force_authenticate(user=self.dispatcher1)
         create_resp = self.client.post('/api/container-sheets/', {
             'container_no': 'ecmu 749554 7',
-            'seal_no': 'SL9912',
+            'seal_no': 'KLIK 21516184',
+            'po_no': '204269',
+            'carrier': 'HAPAG-LLOYD',
+            'inspection_date': '2026-12-16',
         })
         self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
         sheet_id = create_resp.data['id']
         self.assertEqual(create_resp.data['container_no'], 'ECMU 749554 7')
+        self.assertEqual(create_resp.data['po_no'], '204269')
         self.assertEqual(create_resp.data['production_unit'], self.unit1.id)
 
         # 2. Dispatcher 2 (different unit) cannot see Dispatcher 1's sheet
@@ -148,9 +152,9 @@ class VCIFContainerSheetTests(APITestCase):
         self.assertEqual(sheet.download_count, 1)
         self.assertTrue(AuditLog.objects.filter(object_id=str(sheet.id), action='EXPORT').exists())
 
-        # Verify generated Excel workbook structure & embedded images
+        # Verify generated 3-sheet Excel workbook structure & embedded images
         wb = openpyxl.load_workbook(io.BytesIO(exp_resp.content))
-        self.assertEqual(wb.sheetnames, ['Container Inspection images', 'Help Sheet'])
+        self.assertEqual(wb.sheetnames, ['Container Inspection images', 'Help Sheet', '10 Point checklist'])
 
         ws1 = wb['Container Inspection images']
         self.assertEqual(
@@ -169,3 +173,14 @@ class VCIFContainerSheetTests(APITestCase):
         self.assertEqual(ws2['A4'].value, 'Key Activities')
         self.assertEqual(ws2['A22'].value, 'Goods should be delivered at destination in selable condition')
         self.assertEqual(len(ws2._images), 1)
+
+        ws3 = wb['10 Point checklist']
+        self.assertEqual(ws3['A1'].value, 'VENDOR-CONTAINER SELF INSPECTION FORM')
+        self.assertEqual(ws3['C45'].value, 'Pinkcity Enterprises Pvt. Ltd. ')
+        self.assertEqual(ws3['C46'].value, 'KLIK 21516184')
+        self.assertEqual(ws3['C47'].value, 'HAPAG-LLOYD')
+        self.assertEqual(ws3['C48'].value, 'ECMU 749554 7')
+        self.assertEqual(ws3['C49'].value, '204269')
+        self.assertEqual(ws3['C52'].value.strftime('%Y-%m-%d'), '2026-12-16')
+        self.assertEqual(ws3['C52'].number_format, 'mm-dd-yy')
+        self.assertEqual(len(ws3._images), 31)

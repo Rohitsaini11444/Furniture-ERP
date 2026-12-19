@@ -10499,6 +10499,8 @@ class ContainerSheetViewSet(viewsets.ModelViewSet):
             qs = qs.filter(
                 Q(container_no__icontains=search) |
                 Q(seal_no__icontains=search) |
+                Q(po_no__icontains=search) |
+                Q(carrier__icontains=search) |
                 Q(vehicle_no__icontains=search) |
                 Q(buyer__name__icontains=search) |
                 Q(buyer_pi__pi_no__icontains=search) |
