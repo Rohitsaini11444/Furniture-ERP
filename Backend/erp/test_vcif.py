@@ -194,3 +194,25 @@ class VCIFContainerSheetTests(APITestCase):
         self.assertEqual(ws3['C52'].number_format, 'mm-dd-yy')
         self.assertEqual(len(ws3._images), 31)
         self.assertEqual(create_resp.data['total_required_slots'], 24)
+
+    def test_pagination_20_per_page_and_newest_first(self):
+        self.client.force_authenticate(user=self.admin)
+        for i in range(22):
+            ContainerSheet.objects.create(
+                container_no=f'CONT-{i + 1:03d}',
+                production_unit=self.unit1,
+                created_by=self.admin,
+            )
+
+        p1 = self.client.get('/api/container-sheets/', {'page': 1, 'page_size': 20})
+        self.assertEqual(p1.status_code, status.HTTP_200_OK)
+        self.assertEqual(p1.data['count'], 22)
+        self.assertEqual(len(p1.data['results']), 20)
+        self.assertEqual(p1.data['results'][0]['container_no'], 'CONT-022')
+
+        p2 = self.client.get('/api/container-sheets/', {'page': 2, 'page_size': 20})
+        self.assertEqual(p2.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(p2.data['results']), 2)
+
+        p3 = self.client.get('/api/container-sheets/', {'page': 3, 'page_size': 20})
+        self.assertEqual(p3.status_code, status.HTTP_404_NOT_FOUND)

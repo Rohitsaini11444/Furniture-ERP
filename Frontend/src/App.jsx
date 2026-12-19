@@ -758,6 +758,7 @@ function Navbar() {
         </div>
 
         {/* ── Mobile-Only Expandable Search Mode Overlay (Gmail / YouTube Style) ── */}
+        {!isDispatcher && (
         <div
           ref={searchRef}
           className="navbar-expandable-search mobile-only"
@@ -987,6 +988,7 @@ function Navbar() {
             })}
           </div>
         </div>
+        )}
 
         {/* ── Standard Desktop Navbar Menu & Mobile Drawer Menu ── */}
         <div className={`navbar-menu ${mobileMenuOpen ? 'is-open' : ''}`}>

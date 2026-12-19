@@ -107,6 +107,10 @@ export default function ContainerSheets() {
         setTotalCount(arr.length);
       }
     } catch (err) {
+      if (err.response?.status === 404 && page > 1) {
+        setPage(1);
+        return;
+      }
       console.error(err);
       showToast('error', 'Failed to load container sheets.');
     } finally {
@@ -216,6 +220,9 @@ export default function ContainerSheets() {
   const draftCount = sheets.filter((s) => s.status === 'draft').length;
   const readyCount = sheets.filter((s) => s.status === 'submitted').length;
   const downloadedCount = sheets.filter((s) => s.status === 'downloaded').length;
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  const startItem = totalCount === 0 ? 0 : (page - 1) * pageSize + 1;
+  const endItem = Math.min(totalCount, page * pageSize);
 
   // ═══════════════════════════════════════════════════════════════════════════════
   // MOBILE-FOCUSED DISPATCHER VIEW
@@ -411,7 +418,13 @@ export default function ContainerSheets() {
         )}
 
         <div style={{ marginTop: '1rem' }}>
-          <Pagination currentPage={page} totalCount={totalCount} pageSize={pageSize} onPageChange={setPage} />
+          <Pagination
+            currentPage={page}
+            totalPages={totalPages}
+            onPageChange={setPage}
+            showWhenSinglePage={true}
+            containerStyle={{ marginTop: 0 }}
+          />
         </div>
 
         {renderCreateModal()}
@@ -424,51 +437,89 @@ export default function ContainerSheets() {
   // ═══════════════════════════════════════════════════════════════════════════════
   function renderCreateModal() {
     if (!showCreateModal) return null;
+    const fieldLabelStyle = {
+      display: 'block',
+      fontSize: '0.75rem',
+      fontWeight: 700,
+      color: '#334155',
+      marginBottom: '3px',
+    };
+    const fieldInputStyle = {
+      width: '100%',
+      maxWidth: '100%',
+      minWidth: 0,
+      height: '40px',
+      padding: '0 0.65rem',
+      border: '1.5px solid #d6c7b2',
+      borderRadius: '10px',
+      fontSize: '16px',
+      backgroundColor: '#ffffff',
+      color: '#1e293b',
+      boxSizing: 'border-box',
+    };
+    const dateInputStyle = {
+      ...fieldInputStyle,
+      WebkitAppearance: 'none',
+      appearance: 'none',
+      lineHeight: '38px',
+      padding: '0 0.55rem',
+    };
+
     return (
       <div className="modal-overlay" style={{ zIndex: 9999 }} onClick={() => setShowCreateModal(false)}>
         <div
           className="modal-content"
-          style={{ maxWidth: '480px', width: '95%', borderRadius: '18px' }}
+          style={{ maxWidth: '460px', width: '100%', borderRadius: '16px', overflow: 'hidden' }}
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="modal-header">
-            <h2 style={{ margin: 0, fontSize: '1.15rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <Camera size={20} color="#0d9488" /> New VCIF Container Sheet
+          <div className="modal-header" style={{ padding: '0.7rem 1rem' }}>
+            <h2 style={{ margin: 0, fontSize: '1.02rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+              <Camera size={18} color="#0d9488" /> New VCIF Container Sheet
             </h2>
-            <button className="modal-close" onClick={() => setShowCreateModal(false)}><X size={20} /></button>
+            <button type="button" className="modal-close" style={{ padding: '0.3rem' }} onClick={() => setShowCreateModal(false)}>
+              <X size={18} />
+            </button>
           </div>
-          <form onSubmit={handleCreateSubmit} style={{ padding: '1.25rem' }}>
+          <form
+            onSubmit={handleCreateSubmit}
+            style={{
+              padding: '0.75rem 1rem 0.9rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.5rem',
+              maxHeight: 'calc(100dvh - 80px)',
+              overflowY: 'auto',
+            }}
+          >
             {createErr && (
               <div style={{
                 background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c',
-                padding: '0.65rem 0.85rem', borderRadius: '10px', fontSize: '0.84rem', marginBottom: '0.9rem',
-                display: 'flex', alignItems: 'center', gap: '0.45rem',
+                padding: '0.5rem 0.75rem', borderRadius: '10px', fontSize: '0.8rem',
+                display: 'flex', alignItems: 'center', gap: '0.4rem',
               }}>
-                <AlertCircle size={16} /> {createErr}
+                <AlertCircle size={15} /> {createErr}
               </div>
             )}
 
-            <div className="form-group" style={{ marginBottom: '0.85rem' }}>
-              <label className="form-label">Container Number *</label>
+            <div style={{ minWidth: 0 }}>
+              <label style={fieldLabelStyle}>Container Number *</label>
               <input
                 type="text"
                 value={form.container_no}
                 onChange={(e) => setForm((p) => ({ ...p, container_no: e.target.value.toUpperCase() }))}
                 placeholder="e.g. ECMU 749554 7"
-                className="form-input"
-                style={{ fontSize: '1rem', fontWeight: 700, textTransform: 'uppercase' }}
+                style={{ ...fieldInputStyle, fontWeight: 700, textTransform: 'uppercase' }}
                 required
                 autoFocus
               />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.85rem' }}>
-              <div className="form-group">
-                <label className="form-label">Factory Unit</label>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
+              <div style={{ minWidth: 0 }}>
+                <label style={fieldLabelStyle}>Factory Unit</label>
                 <CustomSelect
                   value={form.production_unit}
                   onChange={(e) => setForm((p) => ({ ...p, production_unit: e.target.value }))}
-                  className="form-input"
                 >
                   <option value="">Select Unit</option>
                   {units.map((u) => (
@@ -476,71 +527,70 @@ export default function ContainerSheets() {
                   ))}
                 </CustomSelect>
               </div>
-              <div className="form-group">
-                <label className="form-label">Inspection Date</label>
+              <div style={{ minWidth: 0 }}>
+                <label style={fieldLabelStyle}>Inspection Date</label>
                 <input
                   type="date"
                   value={form.inspection_date}
                   onChange={(e) => setForm((p) => ({ ...p, inspection_date: e.target.value }))}
-                  className="form-input"
+                  style={dateInputStyle}
                 />
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.85rem' }}>
-              <div className="form-group">
-                <label className="form-label">Seal No.</label>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
+              <div style={{ minWidth: 0 }}>
+                <label style={fieldLabelStyle}>Seal No.</label>
                 <input
                   type="text"
                   value={form.seal_no}
                   onChange={(e) => setForm((p) => ({ ...p, seal_no: e.target.value.toUpperCase() }))}
                   placeholder="e.g. KLIK 21516184"
-                  className="form-input"
+                  style={fieldInputStyle}
                 />
               </div>
-              <div className="form-group">
-                <label className="form-label">PO No.</label>
+              <div style={{ minWidth: 0 }}>
+                <label style={fieldLabelStyle}>PO No.</label>
                 <input
                   type="text"
                   value={form.po_no}
                   onChange={(e) => setForm((p) => ({ ...p, po_no: e.target.value }))}
                   placeholder="e.g. 204269"
-                  className="form-input"
+                  style={fieldInputStyle}
                 />
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.85rem' }}>
-              <div className="form-group">
-                <label className="form-label">Carrier (Optional)</label>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
+              <div style={{ minWidth: 0 }}>
+                <label style={fieldLabelStyle}>Carrier (Optional)</label>
                 <input
                   type="text"
                   value={form.carrier}
                   onChange={(e) => setForm((p) => ({ ...p, carrier: e.target.value.toUpperCase() }))}
                   placeholder="e.g. HAPAG-LLOYD"
-                  className="form-input"
+                  style={fieldInputStyle}
                 />
               </div>
-              <div className="form-group">
-                <label className="form-label">Vehicle / Truck No.</label>
+              <div style={{ minWidth: 0 }}>
+                <label style={fieldLabelStyle}>Vehicle / Truck No.</label>
                 <input
                   type="text"
                   value={form.vehicle_no}
                   onChange={(e) => setForm((p) => ({ ...p, vehicle_no: e.target.value.toUpperCase() }))}
                   placeholder="RJ14..."
-                  className="form-input"
+                  style={fieldInputStyle}
                 />
               </div>
             </div>
 
             {!isDispatcher && (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.85rem' }}>
-                <div className="form-group">
-                  <label className="form-label">Buyer (Optional)</label>
+              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
+                <div style={{ minWidth: 0 }}>
+                  <label style={fieldLabelStyle}>Buyer (Optional)</label>
                   <CustomSelect
                     value={form.buyer}
                     onChange={(e) => setForm((p) => ({ ...p, buyer: e.target.value }))}
-                    className="form-input"
                   >
                     <option value="">Select Buyer</option>
                     {buyers.map((b) => (
@@ -548,12 +598,11 @@ export default function ContainerSheets() {
                     ))}
                   </CustomSelect>
                 </div>
-                <div className="form-group">
-                  <label className="form-label">Buyer PI (Optional)</label>
+                <div style={{ minWidth: 0 }}>
+                  <label style={fieldLabelStyle}>Buyer PI (Optional)</label>
                   <CustomSelect
                     value={form.buyer_pi}
                     onChange={(e) => setForm((p) => ({ ...p, buyer_pi: e.target.value }))}
-                    className="form-input"
                   >
                     <option value="">Select PI</option>
                     {buyerPIs.map((pi) => (
@@ -564,24 +613,31 @@ export default function ContainerSheets() {
               </div>
             )}
 
-            <div className="form-group" style={{ marginBottom: '1rem' }}>
-              <label className="form-label">Remarks / Damage Note (Optional)</label>
-              <textarea
-                rows={2}
+            <div style={{ minWidth: 0 }}>
+              <label style={fieldLabelStyle}>Remarks / Damage Note (Optional)</label>
+              <input
+                type="text"
                 value={form.remarks}
                 onChange={(e) => setForm((p) => ({ ...p, remarks: e.target.value }))}
                 placeholder="Any container damage/rust or loading note..."
-                className="form-input"
+                style={fieldInputStyle}
               />
             </div>
 
-            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
-              <button type="button" className="btn-secondary" onClick={() => setShowCreateModal(false)}>Cancel</button>
+            <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '0.55rem', marginTop: '0.2rem' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setShowCreateModal(false)}
+                style={{ height: '42px', padding: '0 1rem', fontWeight: 600 }}
+              >
+                Cancel
+              </button>
               <button
                 type="submit"
                 className="btn-primary"
                 disabled={creating}
-                style={{ backgroundColor: '#0d9488', borderColor: '#0d9488', fontWeight: 700 }}
+                style={{ height: '42px', backgroundColor: '#0d9488', borderColor: '#0d9488', fontWeight: 700, fontSize: '0.9rem' }}
               >
                 {creating ? 'Creating...' : 'Create & Open Camera Form'}
               </button>
@@ -669,7 +725,6 @@ export default function ContainerSheets() {
           <CustomSelect
             value={unitFilter}
             onChange={(e) => { setUnitFilter(e.target.value); setPage(1); }}
-            className="form-input"
           >
             <option value="">All Factory Units</option>
             {units.map((u) => (
@@ -682,7 +737,6 @@ export default function ContainerSheets() {
           <CustomSelect
             value={statusFilter}
             onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
-            className="form-input"
           >
             <option value="">All Statuses</option>
             <option value="draft">In Progress</option>
@@ -831,8 +885,17 @@ export default function ContainerSheets() {
         )}
       </div>
 
-      <div style={{ marginTop: '1rem' }}>
-        <Pagination currentPage={page} totalCount={totalCount} pageSize={pageSize} onPageChange={setPage} />
+      <div style={{ marginTop: '1.25rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+        <span style={{ fontSize: '0.84rem', color: '#64748b', fontWeight: 500 }}>
+          {totalCount > 0 ? `Showing ${startItem}–${endItem} of ${totalCount} (20 per page)` : 'Showing 0 records'}
+        </span>
+        <Pagination
+          currentPage={page}
+          totalPages={totalPages}
+          onPageChange={setPage}
+          showWhenSinglePage={true}
+          containerStyle={{ marginTop: 0 }}
+        />
       </div>
 
       {renderCreateModal()}

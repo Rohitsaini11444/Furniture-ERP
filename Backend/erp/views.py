@@ -10443,10 +10443,11 @@ def _safe_delete_image_file(image_field):
 
 class ContainerSheetViewSet(viewsets.ModelViewSet):
     """
-    CRUD + mobile slot-by-slot photo upload + VCIF 2-sheet Excel export.
+    CRUD + mobile slot-by-slot photo upload + VCIF 3-sheet Excel export.
     Accessible to Dispatchers (mobile capture) and Office staff (Admin, Supervisor, Merchant).
     """
     permission_classes = [IsAuthenticated, IsContainerSheetUser]
+    ordering = ['-created_at']
 
     def get_permissions(self):
         if self.action in ('export_excel',):

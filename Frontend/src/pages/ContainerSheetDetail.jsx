@@ -683,7 +683,7 @@ export default function ContainerSheetDetail() {
           </div>
 
           {/* Photo Slot Cards (2-col on phone) */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.75rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
             {currentSection.slots.map((slot) => {
               const photo = photosBySlot[slot.key];
               const isHighlighted = justSavedNextSlot?.key === slot.key;
@@ -1193,128 +1193,149 @@ export default function ContainerSheetDetail() {
       {/* ── Edit Metadata Modal ── */}
       {showEditModal && (
         <div className="modal-overlay" style={{ zIndex: 9999 }} onClick={() => setShowEditModal(false)}>
-          <div className="modal-content" style={{ maxWidth: '480px', width: '95%', borderRadius: '16px' }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Edit Container Details</h2>
-              <button className="modal-close" onClick={() => setShowEditModal(false)}><X size={20} /></button>
+          <div className="modal-content" style={{ maxWidth: '460px', width: '100%', borderRadius: '16px', overflow: 'hidden' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header" style={{ padding: '0.7rem 1rem' }}>
+              <h2 style={{ margin: 0, fontSize: '1.02rem' }}>Edit Container Details</h2>
+              <button type="button" className="modal-close" style={{ padding: '0.3rem' }} onClick={() => setShowEditModal(false)}><X size={18} /></button>
             </div>
-            <form onSubmit={handleSaveMetadata} style={{ padding: '1.25rem' }}>
-              <div className="form-group" style={{ marginBottom: '0.75rem' }}>
-                <label className="form-label">Container Number *</label>
-                <input
-                  type="text"
-                  value={editForm.container_no || ''}
-                  onChange={(e) => setEditForm((p) => ({ ...p, container_no: e.target.value.toUpperCase() }))}
-                  className="form-input"
-                  required
-                />
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.75rem' }}>
-                <div className="form-group">
-                  <label className="form-label">Factory Unit</label>
-                  <CustomSelect
-                    value={editForm.production_unit || ''}
-                    onChange={(e) => setEditForm((p) => ({ ...p, production_unit: e.target.value }))}
-                    className="form-input"
-                  >
-                    <option value="">Select Unit</option>
-                    {units.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.unit_code})</option>)}
-                  </CustomSelect>
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Inspection Date</label>
-                  <input
-                    type="date"
-                    value={editForm.inspection_date || ''}
-                    onChange={(e) => setEditForm((p) => ({ ...p, inspection_date: e.target.value }))}
-                    className="form-input"
-                  />
-                </div>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.75rem' }}>
-                <div className="form-group">
-                  <label className="form-label">Seal No.</label>
-                  <input
-                    type="text"
-                    value={editForm.seal_no || ''}
-                    onChange={(e) => setEditForm((p) => ({ ...p, seal_no: e.target.value.toUpperCase() }))}
-                    placeholder="e.g. KLIK 21516184"
-                    className="form-input"
-                  />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">PO No.</label>
-                  <input
-                    type="text"
-                    value={editForm.po_no || ''}
-                    onChange={(e) => setEditForm((p) => ({ ...p, po_no: e.target.value }))}
-                    placeholder="e.g. 204269"
-                    className="form-input"
-                  />
-                </div>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.75rem' }}>
-                <div className="form-group">
-                  <label className="form-label">Carrier</label>
-                  <input
-                    type="text"
-                    value={editForm.carrier || ''}
-                    onChange={(e) => setEditForm((p) => ({ ...p, carrier: e.target.value.toUpperCase() }))}
-                    placeholder="e.g. HAPAG-LLOYD"
-                    className="form-input"
-                  />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Vehicle / Truck No.</label>
-                  <input
-                    type="text"
-                    value={editForm.vehicle_no || ''}
-                    onChange={(e) => setEditForm((p) => ({ ...p, vehicle_no: e.target.value.toUpperCase() }))}
-                    className="form-input"
-                  />
-                </div>
-              </div>
-              {!isDispatcher && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.75rem' }}>
-                  <div className="form-group">
-                    <label className="form-label">Buyer</label>
-                    <CustomSelect
-                      value={editForm.buyer || ''}
-                      onChange={(e) => setEditForm((p) => ({ ...p, buyer: e.target.value }))}
-                      className="form-input"
-                    >
-                      <option value="">Select Buyer</option>
-                      {buyers.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                    </CustomSelect>
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Buyer PI</label>
-                    <CustomSelect
-                      value={editForm.buyer_pi || ''}
-                      onChange={(e) => setEditForm((p) => ({ ...p, buyer_pi: e.target.value }))}
-                      className="form-input"
-                    >
-                      <option value="">Select PI</option>
-                      {buyerPIs.map((pi) => <option key={pi.id} value={pi.id}>{pi.pi_no}</option>)}
-                    </CustomSelect>
-                  </div>
-                </div>
-              )}
-              <div className="form-group" style={{ marginBottom: '1rem' }}>
-                <label className="form-label">Remarks</label>
-                <textarea
-                  rows={2}
-                  value={editForm.remarks || ''}
-                  onChange={(e) => setEditForm((p) => ({ ...p, remarks: e.target.value }))}
-                  className="form-input"
-                />
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
-                <button type="button" className="btn-secondary" onClick={() => setShowEditModal(false)}>Cancel</button>
-                <button type="submit" className="btn-primary" disabled={savingMeta} style={{ backgroundColor: '#0d9488', borderColor: '#0d9488' }}>
-                  {savingMeta ? 'Saving...' : 'Save Changes'}
-                </button>
-              </div>
+            <form
+              onSubmit={handleSaveMetadata}
+              style={{
+                padding: '0.75rem 1rem 0.9rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.5rem',
+                maxHeight: 'calc(100dvh - 80px)',
+                overflowY: 'auto',
+              }}
+            >
+              {(() => {
+                const lblStyle = { display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#334155', marginBottom: '3px' };
+                const inpStyle = {
+                  width: '100%', maxWidth: '100%', minWidth: 0, height: '40px', padding: '0 0.65rem',
+                  border: '1.5px solid #d6c7b2', borderRadius: '10px', fontSize: '16px',
+                  backgroundColor: '#ffffff', color: '#1e293b', boxSizing: 'border-box',
+                };
+                const dateStyle = { ...inpStyle, WebkitAppearance: 'none', appearance: 'none', lineHeight: '38px', padding: '0 0.55rem' };
+                return (
+                  <>
+                    <div style={{ minWidth: 0 }}>
+                      <label style={lblStyle}>Container Number *</label>
+                      <input
+                        type="text"
+                        value={editForm.container_no || ''}
+                        onChange={(e) => setEditForm((p) => ({ ...p, container_no: e.target.value.toUpperCase() }))}
+                        style={{ ...inpStyle, fontWeight: 700, textTransform: 'uppercase' }}
+                        required
+                      />
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <label style={lblStyle}>Factory Unit</label>
+                        <CustomSelect
+                          value={editForm.production_unit || ''}
+                          onChange={(e) => setEditForm((p) => ({ ...p, production_unit: e.target.value }))}
+                        >
+                          <option value="">Select Unit</option>
+                          {units.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.unit_code})</option>)}
+                        </CustomSelect>
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <label style={lblStyle}>Inspection Date</label>
+                        <input
+                          type="date"
+                          value={editForm.inspection_date || ''}
+                          onChange={(e) => setEditForm((p) => ({ ...p, inspection_date: e.target.value }))}
+                          style={dateStyle}
+                        />
+                      </div>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <label style={lblStyle}>Seal No.</label>
+                        <input
+                          type="text"
+                          value={editForm.seal_no || ''}
+                          onChange={(e) => setEditForm((p) => ({ ...p, seal_no: e.target.value.toUpperCase() }))}
+                          placeholder="e.g. KLIK 21516184"
+                          style={inpStyle}
+                        />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <label style={lblStyle}>PO No.</label>
+                        <input
+                          type="text"
+                          value={editForm.po_no || ''}
+                          onChange={(e) => setEditForm((p) => ({ ...p, po_no: e.target.value }))}
+                          placeholder="e.g. 204269"
+                          style={inpStyle}
+                        />
+                      </div>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <label style={lblStyle}>Carrier</label>
+                        <input
+                          type="text"
+                          value={editForm.carrier || ''}
+                          onChange={(e) => setEditForm((p) => ({ ...p, carrier: e.target.value.toUpperCase() }))}
+                          placeholder="e.g. HAPAG-LLOYD"
+                          style={inpStyle}
+                        />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <label style={lblStyle}>Vehicle / Truck No.</label>
+                        <input
+                          type="text"
+                          value={editForm.vehicle_no || ''}
+                          onChange={(e) => setEditForm((p) => ({ ...p, vehicle_no: e.target.value.toUpperCase() }))}
+                          style={inpStyle}
+                        />
+                      </div>
+                    </div>
+                    {!isDispatcher && (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
+                        <div style={{ minWidth: 0 }}>
+                          <label style={lblStyle}>Buyer</label>
+                          <CustomSelect
+                            value={editForm.buyer || ''}
+                            onChange={(e) => setEditForm((p) => ({ ...p, buyer: e.target.value }))}
+                          >
+                            <option value="">Select Buyer</option>
+                            {buyers.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                          </CustomSelect>
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <label style={lblStyle}>Buyer PI</label>
+                          <CustomSelect
+                            value={editForm.buyer_pi || ''}
+                            onChange={(e) => setEditForm((p) => ({ ...p, buyer_pi: e.target.value }))}
+                          >
+                            <option value="">Select PI</option>
+                            {buyerPIs.map((pi) => <option key={pi.id} value={pi.id}>{pi.pi_no}</option>)}
+                          </CustomSelect>
+                        </div>
+                      </div>
+                    )}
+                    <div style={{ minWidth: 0 }}>
+                      <label style={lblStyle}>Remarks</label>
+                      <input
+                        type="text"
+                        value={editForm.remarks || ''}
+                        onChange={(e) => setEditForm((p) => ({ ...p, remarks: e.target.value }))}
+                        placeholder="Any container damage/rust or loading note..."
+                        style={inpStyle}
+                      />
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '0.55rem', marginTop: '0.2rem' }}>
+                      <button type="button" className="btn-secondary" onClick={() => setShowEditModal(false)} style={{ height: '42px', padding: '0 1rem' }}>Cancel</button>
+                      <button type="submit" className="btn-primary" disabled={savingMeta} style={{ height: '42px', backgroundColor: '#0d9488', borderColor: '#0d9488', fontWeight: 700 }}>
+                        {savingMeta ? 'Saving...' : 'Save Changes'}
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
             </form>
           </div>
         </div>

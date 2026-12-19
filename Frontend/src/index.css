@@ -20,6 +20,12 @@
   padding: 0;
 }
 
+html, body {
+  max-width: 100%;
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
   background-color: var(--bg-color);
@@ -651,18 +657,28 @@ body {
 
 @media (max-width: 768px) {
   .modal-overlay {
-    padding: 0.5rem;
+    padding: 0.6rem;
+    height: 100dvh;
   }
   .modal-content {
-    max-height: 95vh;
-    border-radius: 12px;
+    max-height: calc(100dvh - 20px);
+    border-radius: 14px;
   }
   .modal-header {
-    padding: 1rem;
-    border-radius: 12px 12px 0 0;
+    padding: 0.85rem 1rem;
+    border-radius: 14px 14px 0 0;
   }
   .modal-body {
-    padding: 1rem;
+    padding: 0.9rem 1rem;
+  }
+  /* Prevent iOS Safari/Chrome automatic viewport zoom when focusing inputs (< 16px) */
+  input,
+  textarea,
+  select,
+  .form-input,
+  .login-input,
+  .navbar-search-input {
+    font-size: 16px !important;
   }
 }
 
