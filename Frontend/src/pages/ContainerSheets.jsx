@@ -271,47 +271,41 @@ export default function ContainerSheets() {
         <div style={{
           background: 'linear-gradient(135deg, #0f766e 0%, #0d9488 100%)',
           borderRadius: '18px',
-          padding: '1.25rem',
+          padding: '1.15rem 1.25rem',
           color: '#ffffff',
           marginBottom: '1rem',
           boxShadow: '0 10px 25px -8px rgba(13, 148, 136, 0.45)',
         }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
-            <span style={{ fontSize: '0.78rem', fontWeight: 700, background: 'rgba(255,255,255,0.2)', padding: '3px 10px', borderRadius: '999px' }}>
-              {user?.production_unit_name || dl('all_units', 'All Units')}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
+            <span style={{ fontSize: '0.78rem', fontWeight: 700, background: 'rgba(255,255,255,0.2)', padding: '4px 12px', borderRadius: '999px' }}>
+              {dl('vcif_badge', 'VCIF Inspection')}
             </span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <span style={{ fontSize: '0.74rem', opacity: 0.9 }}>{dl('vcif_badge', 'VCIF Container Inspection')}</span>
-              <VcifLangToggle lang={lang} onChange={setLang} tone="teal" />
-            </div>
+            <VcifLangToggle lang={lang} onChange={setLang} tone="teal" />
           </div>
-          <h1 style={{ margin: '0 0 0.35rem 0', fontSize: '1.3rem', fontWeight: 800 }}>
+          <h1 style={{ margin: '0 0 0.9rem 0', fontSize: '1.3rem', fontWeight: 800 }}>
             {dl('hero_title', 'Container Loading Photos')}
           </h1>
-          <p style={{ margin: '0 0 1rem 0', fontSize: '0.84rem', opacity: 0.92, lineHeight: 1.4 }}>
-            {dl('hero_subtitle', 'Tap below to start a container sheet, click photos step-by-step, and submit directly to the office.')}
-          </p>
           <button
             type="button"
             onClick={handleOpenCreate}
             style={{
               width: '100%',
-              padding: '0.95rem 1rem',
+              padding: '0.85rem 1rem',
               borderRadius: '14px',
               border: 'none',
               background: '#ffffff',
               color: '#0f766e',
-              fontSize: '1rem',
+              fontSize: '1.02rem',
               fontWeight: 800,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              gap: '0.6rem',
+              gap: '0.5rem',
               cursor: 'pointer',
               boxShadow: '0 4px 12px rgba(0,0,0,0.12)',
             }}
           >
-            <Plus size={22} strokeWidth={2.8} /> {dl('start_new_sheet', 'Start New Container Sheet')}
+            <Plus size={20} strokeWidth={2.8} /> {dl('start_new_sheet', 'Start')}
           </button>
         </div>
 
@@ -368,7 +362,7 @@ export default function ContainerSheets() {
           }}>
             <Camera size={36} color="#94a3b8" style={{ marginBottom: '0.5rem' }} />
             <div style={{ fontWeight: 700, color: '#334155', marginBottom: '0.25rem' }}>{dl('no_sheets_title', 'No container sheets yet')}</div>
-            <div style={{ fontSize: '0.84rem' }}>{dl('no_sheets_subtitle', 'Tap "Start New Container Sheet" above to begin taking photos.')}</div>
+            <div style={{ fontSize: '0.84rem' }}>{dl('no_sheets_subtitle', 'Tap "+ Start" above to begin taking photos.')}</div>
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
