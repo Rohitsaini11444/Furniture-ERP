@@ -1,7 +1,16 @@
 import React from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
-function Pagination({ currentPage, totalPages, onPageChange, showWhenSinglePage = false, containerStyle }) {
+function Pagination({
+  currentPage,
+  totalPages,
+  onPageChange,
+  showWhenSinglePage = false,
+  containerStyle,
+  pageLabel,
+  prevTitle = 'Previous Page',
+  nextTitle = 'Next Page',
+}) {
   const safeTotalPages = Math.max(1, Number(totalPages) || 1);
   if (safeTotalPages <= 1 && !showWhenSinglePage) return null;
 
@@ -23,12 +32,12 @@ function Pagination({ currentPage, totalPages, onPageChange, showWhenSinglePage 
           opacity: isPrevDisabled ? 0.45 : 1,
           cursor: isPrevDisabled ? 'not-allowed' : 'pointer',
         }}
-        title="Previous Page"
+        title={prevTitle}
       >
         <ChevronLeft size={18} />
       </button>
       <span style={{ fontSize: '0.9rem', fontWeight: 500, color: '#475569' }}>
-        Page {currentPage} of {safeTotalPages}
+        {pageLabel || `Page ${currentPage} of ${safeTotalPages}`}
       </span>
       <button
         type="button"
@@ -43,7 +52,7 @@ function Pagination({ currentPage, totalPages, onPageChange, showWhenSinglePage 
           opacity: isNextDisabled ? 0.45 : 1,
           cursor: isNextDisabled ? 'not-allowed' : 'pointer',
         }}
-        title="Next Page"
+        title={nextTitle}
       >
         <ChevronRight size={18} />
       </button>

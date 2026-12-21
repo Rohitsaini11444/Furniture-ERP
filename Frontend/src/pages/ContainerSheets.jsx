@@ -9,6 +9,7 @@ import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 import CustomSelect from '../components/CustomSelect';
 import Pagination from '../components/Pagination';
+import { useVcifLang, VcifLangToggle } from '../utils/vcifI18n';
 
 const STATUS_META = {
   draft: { label: 'In Progress', bg: '#fef3c7', color: '#b45309', border: '#fde68a' },
@@ -16,12 +17,12 @@ const STATUS_META = {
   downloaded: { label: 'Downloaded', bg: '#e0f2fe', color: '#0369a1', border: '#bae6fd' },
 };
 
-function formatDate(dateStr) {
+function formatDate(dateStr, locale = 'en-GB') {
   if (!dateStr) return '—';
   try {
     const d = new Date(dateStr);
     if (isNaN(d.getTime())) return dateStr;
-    return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    return d.toLocaleDateString(locale, { day: '2-digit', month: 'short', year: 'numeric' });
   } catch {
     return dateStr;
   }
@@ -30,6 +31,13 @@ function formatDate(dateStr) {
 export default function ContainerSheets() {
   const navigate = useNavigate();
   const { user, isDispatcher, isAdmin } = useAuth();
+  const { lang, setLang, tr } = useVcifLang();
+  const dl = useCallback((key, fallback, vars) => tr(key, fallback, vars, isDispatcher), [tr, isDispatcher]);
+  const getStatusLabel = useCallback((status) => {
+    const meta = STATUS_META[status] || STATUS_META.draft;
+    const key = status === 'submitted' ? 'status_submitted' : (status === 'downloaded' ? 'status_downloaded' : 'status_draft');
+    return dl(key, meta.label);
+  }, [dl]);
 
   const [sheets, setSheets] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -112,11 +120,11 @@ export default function ContainerSheets() {
         return;
       }
       console.error(err);
-      showToast('error', 'Failed to load container sheets.');
+      showToast('error', dl('failed_load_sheets', 'Failed to load container sheets.'));
     } finally {
       setLoading(false);
     }
-  }, [page, search, statusFilter, unitFilter]);
+  }, [page, search, statusFilter, unitFilter, dl]);
 
   useEffect(() => {
     const timer = setTimeout(fetchSheets, 200);
@@ -142,27 +150,27 @@ export default function ContainerSheets() {
   const handleCreateSubmit = async (e) => {
     e.preventDefault();
     if (!form.container_no.trim()) {
-      setCreateErr('Please enter Container Number.');
+      setCreateErr(dl('err_container_no', 'Please enter Container Number.'));
       return;
     }
     if (!form.production_unit) {
-      setCreateErr('Please select Factory Unit.');
+      setCreateErr(dl('err_unit', 'Please select Factory Unit.'));
       return;
     }
     if (!form.inspection_date) {
-      setCreateErr('Please select Date.');
+      setCreateErr(dl('err_date', 'Please select Date.'));
       return;
     }
     if (!form.seal_no.trim()) {
-      setCreateErr('Please enter Seal No.');
+      setCreateErr(dl('err_seal_no', 'Please enter Seal No.'));
       return;
     }
     if (!form.po_no.trim()) {
-      setCreateErr('Please enter PO No.');
+      setCreateErr(dl('err_po_no', 'Please enter PO No.'));
       return;
     }
     if (!form.vehicle_no.trim()) {
-      setCreateErr('Please enter Vehicle / Truck No.');
+      setCreateErr(dl('err_vehicle_no', 'Please enter Vehicle / Truck No.'));
       return;
     }
     setCreating(true);
@@ -185,7 +193,7 @@ export default function ContainerSheets() {
     } catch (err) {
       const msg = err.response?.data?.detail ||
         Object.values(err.response?.data || {}).flat().join(' ') ||
-        'Could not create container sheet.';
+        dl('err_create_sheet', 'Could not create container sheet.');
       setCreateErr(msg);
     } finally {
       setCreating(false);
@@ -223,15 +231,15 @@ export default function ContainerSheets() {
 
   const handleDeleteSheet = async (e, sheet) => {
     e.stopPropagation();
-    if (!window.confirm(`Delete VCIF sheet for Container # ${sheet.container_no}? All uploaded photos will be removed.`)) {
+    if (!window.confirm(dl('delete_sheet_confirm', `Delete VCIF sheet for Container # ${sheet.container_no}? All uploaded photos will be removed.`, { containerNo: sheet.container_no }))) {
       return;
     }
     try {
       await api.delete(`/container-sheets/${sheet.id}/`);
-      showToast('success', `Deleted ${sheet.container_no}`);
+      showToast('success', dl('deleted_toast', `Deleted ${sheet.container_no}`, { containerNo: sheet.container_no }));
       fetchSheets();
     } catch (err) {
-      showToast('error', err.response?.data?.detail || 'Cannot delete this sheet.');
+      showToast('error', err.response?.data?.detail || dl('cannot_delete_sheet', 'Cannot delete this sheet.'));
     }
   };
 
@@ -268,17 +276,20 @@ export default function ContainerSheets() {
           marginBottom: '1rem',
           boxShadow: '0 10px 25px -8px rgba(13, 148, 136, 0.45)',
         }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.6rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
             <span style={{ fontSize: '0.78rem', fontWeight: 700, background: 'rgba(255,255,255,0.2)', padding: '3px 10px', borderRadius: '999px' }}>
-              {user?.production_unit_name || 'All Units'}
+              {user?.production_unit_name || dl('all_units', 'All Units')}
             </span>
-            <span style={{ fontSize: '0.78rem', opacity: 0.9 }}>VCIF Container Inspection</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <span style={{ fontSize: '0.74rem', opacity: 0.9 }}>{dl('vcif_badge', 'VCIF Container Inspection')}</span>
+              <VcifLangToggle lang={lang} onChange={setLang} tone="teal" />
+            </div>
           </div>
           <h1 style={{ margin: '0 0 0.35rem 0', fontSize: '1.3rem', fontWeight: 800 }}>
-            Container Loading Photos
+            {dl('hero_title', 'Container Loading Photos')}
           </h1>
           <p style={{ margin: '0 0 1rem 0', fontSize: '0.84rem', opacity: 0.92, lineHeight: 1.4 }}>
-            Tap below to start a container sheet, click photos step-by-step, and submit directly to the office.
+            {dl('hero_subtitle', 'Tap below to start a container sheet, click photos step-by-step, and submit directly to the office.')}
           </p>
           <button
             type="button"
@@ -300,7 +311,7 @@ export default function ContainerSheets() {
               boxShadow: '0 4px 12px rgba(0,0,0,0.12)',
             }}
           >
-            <Plus size={22} strokeWidth={2.8} /> Start New Container Sheet
+            <Plus size={22} strokeWidth={2.8} /> {dl('start_new_sheet', 'Start New Container Sheet')}
           </button>
         </div>
 
@@ -312,7 +323,7 @@ export default function ContainerSheets() {
               type="text"
               value={search}
               onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-              placeholder="Search Container No. (e.g. ECMU...)"
+              placeholder={dl('search_placeholder', 'Search Container No. (e.g. ECMU...)')}
               style={{
                 width: '100%', padding: '0.75rem 0.9rem 0.75rem 2.4rem', borderRadius: '12px',
                 border: '1px solid #cbd5e1', fontSize: '0.95rem', background: '#fff', boxSizing: 'border-box',
@@ -321,9 +332,9 @@ export default function ContainerSheets() {
           </div>
           <div style={{ display: 'flex', gap: '0.45rem' }}>
             {[
-              { key: '', label: 'All' },
-              { key: 'draft', label: 'In Progress' },
-              { key: 'submitted', label: 'Submitted' },
+              { key: '', label: dl('tab_all', 'All') },
+              { key: 'draft', label: dl('tab_in_progress', 'In Progress') },
+              { key: 'submitted', label: dl('tab_submitted', 'Submitted') },
             ].map((tab) => (
               <button
                 key={tab.key}
@@ -349,15 +360,15 @@ export default function ContainerSheets() {
 
         {/* Cards List */}
         {loading ? (
-          <div style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>Loading containers...</div>
+          <div style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>{dl('loading_containers', 'Loading containers...')}</div>
         ) : sheets.length === 0 ? (
           <div style={{
             background: '#ffffff', border: '1px dashed #cbd5e1', borderRadius: '16px',
             padding: '2.25rem 1.25rem', textAlign: 'center', color: '#64748b',
           }}>
             <Camera size={36} color="#94a3b8" style={{ marginBottom: '0.5rem' }} />
-            <div style={{ fontWeight: 700, color: '#334155', marginBottom: '0.25rem' }}>No container sheets yet</div>
-            <div style={{ fontSize: '0.84rem' }}>Tap "Start New Container Sheet" above to begin taking photos.</div>
+            <div style={{ fontWeight: 700, color: '#334155', marginBottom: '0.25rem' }}>{dl('no_sheets_title', 'No container sheets yet')}</div>
+            <div style={{ fontSize: '0.84rem' }}>{dl('no_sheets_subtitle', 'Tap "Start New Container Sheet" above to begin taking photos.')}</div>
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
@@ -383,7 +394,7 @@ export default function ContainerSheets() {
                         {s.container_no}
                       </div>
                       <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>
-                        {s.unit_name || 'No Unit'} • {formatDate(s.inspection_date)}
+                        {s.unit_name || dl('no_unit', 'No Unit')} • {formatDate(s.inspection_date, lang === 'hi' ? 'hi-IN' : 'en-GB')}
                         {s.po_no ? ` • PO: ${s.po_no}` : ''}
                       </div>
                     </div>
@@ -391,15 +402,15 @@ export default function ContainerSheets() {
                       background: st.bg, color: st.color, border: `1px solid ${st.border}`,
                       padding: '4px 10px', borderRadius: '999px', fontSize: '0.74rem', fontWeight: 700, whiteSpace: 'nowrap',
                     }}>
-                      {st.label}
+                      {getStatusLabel(s.status)}
                     </span>
                   </div>
 
                   {/* Progress bar */}
                   <div style={{ marginTop: '0.85rem' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                      <span>Photos Captured</span>
-                      <span>{s.required_photo_count || 0} / {s.total_required_slots || 24} required</span>
+                      <span>{dl('photos_captured', 'Photos Captured')}</span>
+                      <span>{dl('required_count', '{done} / {total} required', { done: s.required_photo_count || 0, total: s.total_required_slots || 24 })}</span>
                     </div>
                     <div style={{ height: '8px', background: '#f1f5f9', borderRadius: '999px', overflow: 'hidden' }}>
                       <div style={{
@@ -413,7 +424,7 @@ export default function ContainerSheets() {
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.85rem', paddingTop: '0.65rem', borderTop: '1px solid #f1f5f9' }}>
                     <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0f766e', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <Camera size={15} /> {s.status === 'draft' ? 'Continue Taking Photos' : 'View / Edit Photos'}
+                      <Camera size={15} /> {s.status === 'draft' ? dl('continue_photos', 'Continue Taking Photos') : dl('view_edit_photos', 'View / Edit Photos')}
                     </span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                       {s.status === 'draft' && (
@@ -421,7 +432,7 @@ export default function ContainerSheets() {
                           type="button"
                           onClick={(e) => handleDeleteSheet(e, s)}
                           style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', padding: '5px 8px', color: '#dc2626', cursor: 'pointer' }}
-                          title="Delete draft"
+                          title={dl('delete_draft', 'Delete draft')}
                         >
                           <Trash2 size={15} />
                         </button>
@@ -442,6 +453,9 @@ export default function ContainerSheets() {
             onPageChange={setPage}
             showWhenSinglePage={true}
             containerStyle={{ marginTop: 0 }}
+            pageLabel={dl('page_of', `Page ${page} of ${totalPages}`, { current: page, total: totalPages })}
+            prevTitle={dl('prev_page', 'Previous Page')}
+            nextTitle={dl('next_page', 'Next Page')}
           />
         </div>
 
@@ -517,7 +531,7 @@ export default function ContainerSheets() {
         >
           <div className="modal-header" style={{ padding: '0.7rem 1rem', flexShrink: 0 }}>
             <h2 style={{ margin: 0, fontSize: '1.02rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              <Camera size={18} color="#0d9488" /> New VCIF Container Sheet
+              <Camera size={18} color="#0d9488" /> {dl('new_sheet_title', 'New VCIF Container Sheet')}
             </h2>
             <button type="button" className="modal-close" style={{ padding: '0.3rem' }} onClick={() => setShowCreateModal(false)}>
               <X size={18} />
@@ -545,12 +559,12 @@ export default function ContainerSheets() {
             )}
 
             <div style={{ minWidth: 0 }}>
-              <label style={fieldLabelStyle}>Container Number *</label>
+              <label style={fieldLabelStyle}>{dl('container_number_label', 'Container Number *')}</label>
               <input
                 type="text"
                 value={form.container_no}
                 onChange={(e) => setForm((p) => ({ ...p, container_no: e.target.value.toUpperCase() }))}
-                placeholder="e.g. ECMU 749554 7"
+                placeholder={dl('container_number_ph', 'e.g. ECMU 749554 7')}
                 style={{ ...fieldInputStyle, fontWeight: 700, textTransform: 'uppercase' }}
                 required
                 autoFocus={isDesktopViewport}
@@ -559,19 +573,19 @@ export default function ContainerSheets() {
 
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
               <div style={{ minWidth: 0 }}>
-                <label style={fieldLabelStyle}>Factory Unit *</label>
+                <label style={fieldLabelStyle}>{dl('factory_unit_label', 'Factory Unit *')}</label>
                 <CustomSelect
                   value={form.production_unit}
                   onChange={(e) => setForm((p) => ({ ...p, production_unit: e.target.value }))}
                 >
-                  <option value="">Select Unit</option>
+                  <option value="">{dl('select_unit', 'Select Unit')}</option>
                   {units.map((u) => (
                     <option key={u.id} value={u.id}>{u.name} ({u.unit_code})</option>
                   ))}
                 </CustomSelect>
               </div>
               <div style={{ minWidth: 0 }}>
-                <label style={fieldLabelStyle}>Date *</label>
+                <label style={fieldLabelStyle}>{dl('date_label', 'Date *')}</label>
                 <input
                   type="date"
                   value={form.inspection_date}
@@ -584,23 +598,23 @@ export default function ContainerSheets() {
 
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
               <div style={{ minWidth: 0 }}>
-                <label style={fieldLabelStyle}>Seal No. *</label>
+                <label style={fieldLabelStyle}>{dl('seal_no_label', 'Seal No. *')}</label>
                 <input
                   type="text"
                   value={form.seal_no}
                   onChange={(e) => setForm((p) => ({ ...p, seal_no: e.target.value.toUpperCase() }))}
-                  placeholder="e.g. KLIK 21516184"
+                  placeholder={dl('seal_no_ph', 'e.g. KLIK 21516184')}
                   style={fieldInputStyle}
                   required
                 />
               </div>
               <div style={{ minWidth: 0 }}>
-                <label style={fieldLabelStyle}>PO No. *</label>
+                <label style={fieldLabelStyle}>{dl('po_no_label', 'PO No. *')}</label>
                 <input
                   type="text"
                   value={form.po_no}
                   onChange={(e) => setForm((p) => ({ ...p, po_no: e.target.value }))}
-                  placeholder="e.g. 204269"
+                  placeholder={dl('po_no_ph', 'e.g. 204269')}
                   style={fieldInputStyle}
                   required
                 />
@@ -608,12 +622,12 @@ export default function ContainerSheets() {
             </div>
 
             <div style={{ minWidth: 0 }}>
-              <label style={fieldLabelStyle}>Vehicle / Truck No. *</label>
+              <label style={fieldLabelStyle}>{dl('vehicle_no_label', 'Vehicle / Truck No. *')}</label>
               <input
                 type="text"
                 value={form.vehicle_no}
                 onChange={(e) => setForm((p) => ({ ...p, vehicle_no: e.target.value.toUpperCase() }))}
-                placeholder="e.g. RJ14 GB 1234"
+                placeholder={dl('vehicle_no_ph', 'e.g. RJ14 GB 1234')}
                 style={fieldInputStyle}
                 required
               />
@@ -649,12 +663,12 @@ export default function ContainerSheets() {
             )}
 
             <div style={{ minWidth: 0 }}>
-              <label style={fieldLabelStyle}>Remarks / Damage Note (Optional)</label>
+              <label style={fieldLabelStyle}>{dl('remarks_opt_label', 'Remarks / Damage Note (Optional)')}</label>
               <input
                 type="text"
                 value={form.remarks}
                 onChange={(e) => setForm((p) => ({ ...p, remarks: e.target.value }))}
-                placeholder="Any container damage/rust or loading note..."
+                placeholder={dl('remarks_ph', 'Any container damage/rust or loading note...')}
                 style={fieldInputStyle}
               />
             </div>
@@ -666,7 +680,7 @@ export default function ContainerSheets() {
                 onClick={() => setShowCreateModal(false)}
                 style={{ height: '42px', padding: '0 0.9rem', fontWeight: 600 }}
               >
-                Cancel
+                {dl('cancel', 'Cancel')}
               </button>
               <button
                 type="submit"
@@ -682,7 +696,7 @@ export default function ContainerSheets() {
                   padding: '0 0.75rem',
                 }}
               >
-                {creating ? 'Creating...' : 'Create & Open Camera Form'}
+                {creating ? dl('creating', 'Creating...') : dl('create_and_open', 'Create & Open Camera Form')}
               </button>
             </div>
           </form>

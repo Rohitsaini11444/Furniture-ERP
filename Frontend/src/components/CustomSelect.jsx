@@ -85,6 +85,16 @@ export function CustomSelect({
     };
   }, [open, updateCoords]);
 
+  const getTextFromChildren = (node) => {
+    if (node === null || node === undefined || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(getTextFromChildren).join('');
+    if (React.isValidElement(node) && node.props?.children !== undefined) {
+      return getTextFromChildren(node.props.children);
+    }
+    return '';
+  };
+
   // Extract options array from options prop OR React children
   let normalizedOptions = [];
   if (options && options.length > 0) {
@@ -106,14 +116,16 @@ export function CustomSelect({
         if (child.type === 'option') {
           const val = child.props.value !== undefined ? child.props.value : child.props.children;
           const lbl = child.props.children !== undefined ? child.props.children : child.props.value;
+          const extracted = getTextFromChildren(lbl);
           normalizedOptions.push({
             value: val,
-            label: typeof lbl === 'string' || typeof lbl === 'number' ? String(lbl) : String(val)
+            label: extracted !== '' ? extracted : String(val ?? '')
           });
         } else if (child.props && child.props.value !== undefined) {
+          const extracted = getTextFromChildren(child.props.children);
           normalizedOptions.push({
             value: child.props.value,
-            label: String(child.props.children || child.props.value)
+            label: extracted !== '' ? extracted : String(child.props.value ?? '')
           });
         }
       }

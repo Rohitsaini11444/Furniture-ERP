@@ -9,6 +9,7 @@ import {
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 import CustomSelect from '../components/CustomSelect';
+import { useVcifLang, VcifLangToggle } from '../utils/vcifI18n';
 
 const STATUS_META = {
   draft: { label: 'In Progress', bg: '#fef3c7', color: '#b45309', border: '#fde68a' },
@@ -79,6 +80,14 @@ export default function ContainerSheetDetail() {
   // Active section tab (used in focused phone capture mode)
   const [activeSectionIdx, setActiveSectionIdx] = useState(0);
   const [viewMode, setViewMode] = useState(() => (isDispatcher ? 'mobile' : (window.innerWidth < 768 ? 'mobile' : 'grid')));
+  const isMobileMode = viewMode === 'mobile';
+  const { lang, setLang, tr, trSection, trSlot } = useVcifLang();
+  const ml = useCallback((key, fallback, vars) => tr(key, fallback, vars, isMobileMode), [tr, isMobileMode]);
+  const getStatusLabel = useCallback((status) => {
+    const meta = STATUS_META[status] || STATUS_META.draft;
+    const key = status === 'submitted' ? 'status_submitted' : (status === 'downloaded' ? 'status_downloaded' : 'status_draft');
+    return ml(key, meta.label);
+  }, [ml]);
 
   // Pending photo review overlay (Click -> Preview -> Cross Reject / Green Confirm)
   const [pendingCapture, setPendingCapture] = useState(null); // { slot, file, previewUrl }
@@ -247,7 +256,7 @@ export default function ContainerSheetDetail() {
       const nextEmpty = findNextEmptySlot(pendingCapture.slot.key, nextMap);
 
       URL.revokeObjectURL(pendingCapture.previewUrl);
-      const savedLabel = pendingCapture.slot.label;
+      const savedLabel = trSlot(pendingCapture.slot, isMobileMode);
       setPendingCapture(null);
 
       if (nextEmpty) {
@@ -255,25 +264,26 @@ export default function ContainerSheetDetail() {
         setJustSavedNextSlot(nextEmpty);
       } else {
         setJustSavedNextSlot(null);
-        showToast('success', `${savedLabel} saved! All required photos complete.`);
+        showToast('success', ml('all_required_done_toast', `${savedLabel} saved! All required photos complete.`, { label: savedLabel }));
       }
     } catch (err) {
-      showToast('error', err.response?.data?.detail || 'Upload failed. Please try again.');
+      showToast('error', err.response?.data?.detail || ml('upload_failed', 'Upload failed. Please try again.'));
     } finally {
       setUploading(false);
     }
   };
 
   const handleDeleteSlotPhoto = async (slot) => {
-    if (!window.confirm(`Delete photo for "${slot.label}"?`)) return;
+    const slotLabel = trSlot(slot, isMobileMode);
+    if (!window.confirm(ml('delete_photo_confirm', `Delete photo for "${slotLabel}"?`, { label: slotLabel }))) return;
     try {
       const res = await api.delete(`/container-sheets/${id}/delete-photo/`, {
         params: { slot_key: slot.key },
       });
       setSheet(res.data.sheet);
-      showToast('success', `Removed ${slot.label}`);
+      showToast('success', ml('removed_toast', `Removed ${slotLabel}`, { label: slotLabel }));
     } catch (err) {
-      showToast('error', err.response?.data?.detail || 'Could not remove photo.');
+      showToast('error', err.response?.data?.detail || ml('could_not_remove_photo', 'Could not remove photo.'));
     }
   };
 
@@ -312,7 +322,11 @@ export default function ContainerSheetDetail() {
     const reqTotal = sheet.total_required_slots || 24;
     if (reqDone < reqTotal) {
       const ok = window.confirm(
-        `${reqDone} of ${reqTotal} required photos are uploaded. Are you sure you want to submit this container sheet to the office?`
+        ml(
+          'submit_incomplete_confirm',
+          `${reqDone} of ${reqTotal} required photos are uploaded. Are you sure you want to submit this container sheet to the office?`,
+          { done: reqDone, total: reqTotal }
+        )
       );
       if (!ok) return;
     }
@@ -321,9 +335,9 @@ export default function ContainerSheetDetail() {
       const res = await api.post(`/container-sheets/${id}/submit/`);
       setSheet(res.data.sheet);
       setJustSavedNextSlot(null);
-      showToast('success', 'Submitted! Office ERP can now download the VCIF Excel.');
+      showToast('success', ml('submitted_toast', 'Submitted! Office ERP can now download the VCIF Excel.'));
     } catch (err) {
-      showToast('error', err.response?.data?.detail || 'Failed to submit sheet.');
+      showToast('error', err.response?.data?.detail || ml('failed_submit', 'Failed to submit sheet.'));
     } finally {
       setSubmitting(false);
     }
@@ -333,9 +347,9 @@ export default function ContainerSheetDetail() {
     try {
       const res = await api.post(`/container-sheets/${id}/reopen/`);
       setSheet(res.data.sheet);
-      showToast('success', 'Sheet reopened for photo edits.');
+      showToast('success', ml('reopened_toast', 'Sheet reopened for photo edits.'));
     } catch (err) {
-      showToast('error', err.response?.data?.detail || 'Could not reopen sheet.');
+      showToast('error', err.response?.data?.detail || ml('failed_reopen', 'Could not reopen sheet.'));
     }
   };
 
@@ -386,27 +400,27 @@ export default function ContainerSheetDetail() {
   const handleSaveMetadata = async (e) => {
     e.preventDefault();
     if (!(editForm.container_no || '').trim()) {
-      setEditErr('Please enter Container Number.');
+      setEditErr(ml('err_container_no', 'Please enter Container Number.'));
       return;
     }
     if (!editForm.production_unit) {
-      setEditErr('Please select Factory Unit.');
+      setEditErr(ml('err_unit', 'Please select Factory Unit.'));
       return;
     }
     if (!editForm.inspection_date) {
-      setEditErr('Please select Date.');
+      setEditErr(ml('err_date', 'Please select Date.'));
       return;
     }
     if (!(editForm.seal_no || '').trim()) {
-      setEditErr('Please enter Seal No.');
+      setEditErr(ml('err_seal_no', 'Please enter Seal No.'));
       return;
     }
     if (!(editForm.po_no || '').trim()) {
-      setEditErr('Please enter PO No.');
+      setEditErr(ml('err_po_no', 'Please enter PO No.'));
       return;
     }
     if (!(editForm.vehicle_no || '').trim()) {
-      setEditErr('Please enter Vehicle / Truck No.');
+      setEditErr(ml('err_vehicle_no', 'Please enter Vehicle / Truck No.'));
       return;
     }
     setEditErr('');
@@ -426,11 +440,11 @@ export default function ContainerSheetDetail() {
       const res = await api.patch(`/container-sheets/${id}/`, payload);
       setSheet(res.data);
       setShowEditModal(false);
-      showToast('success', 'Container details updated.');
+      showToast('success', ml('details_updated_toast', 'Container details updated.'));
     } catch (err) {
       const msg = err.response?.data?.detail ||
         Object.values(err.response?.data || {}).flat().join(' ') ||
-        'Failed to update details.';
+        ml('err_update_details', 'Failed to update details.');
       setEditErr(msg);
       showToast('error', msg);
     } finally {
@@ -439,16 +453,16 @@ export default function ContainerSheetDetail() {
   };
 
   if (loading) {
-    return <div style={{ textAlign: 'center', padding: '3rem', color: '#64748b' }}>Loading container sheet...</div>;
+    return <div style={{ textAlign: 'center', padding: '3rem', color: '#64748b' }}>{ml('loading_sheet', 'Loading container sheet...')}</div>;
   }
 
   if (errorMsg || !sheet) {
     return (
       <div style={{ maxWidth: '480px', margin: '2rem auto', textAlign: 'center', padding: '2rem', background: '#fff', borderRadius: '16px', border: '1px solid #e2e8f0' }}>
         <AlertTriangle size={36} color="#dc2626" style={{ marginBottom: '0.5rem' }} />
-        <h3 style={{ margin: '0 0 0.5rem 0' }}>Cannot Open Container Sheet</h3>
-        <p style={{ color: '#64748b', fontSize: '0.9rem' }}>{errorMsg}</p>
-        <button className="btn-secondary" onClick={() => navigate('/container-sheets')}>Back to List</button>
+        <h3 style={{ margin: '0 0 0.5rem 0' }}>{ml('cannot_open_title', 'Cannot Open Container Sheet')}</h3>
+        <p style={{ color: '#64748b', fontSize: '0.9rem' }}>{errorMsg || ml('cannot_open_default', 'Could not load container sheet.')}</p>
+        <button className="btn-secondary" onClick={() => navigate('/container-sheets')}>{ml('back_to_list', 'Back to List')}</button>
       </div>
     );
   }
@@ -507,7 +521,7 @@ export default function ContainerSheetDetail() {
                 width: '38px', height: '38px', borderRadius: '10px', border: '1px solid #e2e8f0',
                 background: '#f8fafc', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
               }}
-              title="Back to list"
+              title={ml('back_to_list', 'Back to list')}
             >
               <ArrowLeft size={19} color="#334155" />
             </button>
@@ -520,32 +534,35 @@ export default function ContainerSheetDetail() {
                   background: st.bg, color: st.color, border: `1px solid ${st.border}`,
                   padding: '2px 10px', borderRadius: '999px', fontSize: '0.73rem', fontWeight: 700,
                 }}>
-                  {st.label}
+                  {getStatusLabel(sheet.status)}
                 </span>
               </div>
               <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '3px', display: 'flex', flexWrap: 'wrap', gap: '0.6rem' }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                  <Building2 size={13} /> {sheet.unit_name || 'No Unit'}
+                  <Building2 size={13} /> {sheet.unit_name || ml('no_unit', 'No Unit')}
                 </span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                   <Calendar size={13} /> {sheet.inspection_date}
                 </span>
-                {sheet.seal_no && <span>Seal: <strong>{sheet.seal_no}</strong></span>}
-                {sheet.po_no && <span>PO: <strong>{sheet.po_no}</strong></span>}
-                {sheet.buyer_pi_no && <span>PI: <strong>{sheet.buyer_pi_no}</strong></span>}
+                {sheet.seal_no && <span>{ml('seal_short', 'Seal:')} <strong>{sheet.seal_no}</strong></span>}
+                {sheet.po_no && <span>{ml('po_short', 'PO:')} <strong>{sheet.po_no}</strong></span>}
+                {sheet.buyer_pi_no && <span>{ml('pi_short', 'PI:')} <strong>{sheet.buyer_pi_no}</strong></span>}
               </div>
             </div>
           </div>
 
           {/* Action Buttons */}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+            {isMobileMode && (
+              <VcifLangToggle lang={lang} onChange={setLang} tone="light" />
+            )}
             <button
               type="button"
               className="btn-secondary"
               onClick={openEditModal}
               style={{ padding: '0.45rem 0.75rem', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
             >
-              <Edit3 size={14} /> Details
+              <Edit3 size={14} /> {ml('details_btn', 'Details')}
             </button>
 
             {!isDispatcher && (
@@ -594,7 +611,7 @@ export default function ContainerSheetDetail() {
                 onClick={handleReopenSheet}
                 style={{ padding: '0.45rem 0.75rem', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
               >
-                <RotateCcw size={14} /> Reopen
+                <RotateCcw size={14} /> {ml('reopen_btn', 'Reopen')}
               </button>
             )}
           </div>
@@ -603,9 +620,9 @@ export default function ContainerSheetDetail() {
         {/* Overall Progress Bar */}
         <div style={{ marginTop: '0.85rem' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-            <span>Inspection Progress</span>
+            <span>{ml('inspection_progress', 'Inspection Progress')}</span>
             <span style={{ color: reqDone >= reqTotal ? '#16a34a' : '#0f766e' }}>
-              {reqDone} / {reqTotal} Required Photos
+              {ml('required_photos_progress', `${reqDone} / ${reqTotal} Required Photos`, { done: reqDone, total: reqTotal })}
             </span>
           </div>
           <div style={{ height: '9px', background: '#f1f5f9', borderRadius: '999px', overflow: 'hidden' }}>
@@ -633,7 +650,7 @@ export default function ContainerSheetDetail() {
             }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <span style={{ fontSize: '0.84rem', fontWeight: 800, color: '#15803d', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                  <CheckCircle2 size={17} /> Photo Saved! Next Slot:
+                  <CheckCircle2 size={17} /> {ml('photo_saved_next', 'Photo Saved! Next Slot:')}
                 </span>
                 <button
                   type="button"
@@ -653,7 +670,7 @@ export default function ContainerSheetDetail() {
                   cursor: 'pointer', boxShadow: '0 4px 12px rgba(22,163,74,0.3)',
                 }}
               >
-                <Camera size={20} /> Click: {justSavedNextSlot.label}
+                <Camera size={20} /> {ml('click_next_prefix', `Click: ${justSavedNextSlot.label}`, { label: trSlot(justSavedNextSlot, isMobileMode) })}
               </button>
             </div>
           )}
@@ -689,7 +706,7 @@ export default function ContainerSheetDetail() {
                   }}
                 >
                   {isDone && <CheckCircle2 size={14} color="#16a34a" />}
-                  <span>{sec.short_title}</span>
+                  <span>{trSection(sec, 'short_title', isMobileMode)}</span>
                   <span style={{
                     fontSize: '0.72rem',
                     padding: '1px 6px',
@@ -709,7 +726,7 @@ export default function ContainerSheetDetail() {
             background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px',
             padding: '0.75rem 0.9rem', marginBottom: '0.85rem', fontSize: '0.82rem', color: '#1e40af', fontWeight: 600,
           }}>
-            {currentSection.instruction}
+            {trSection(currentSection, 'instruction', isMobileMode)}
           </div>
 
           {/* Photo Slot Cards (2-col on phone) */}
@@ -717,6 +734,7 @@ export default function ContainerSheetDetail() {
             {currentSection.slots.map((slot) => {
               const photo = photosBySlot[slot.key];
               const isHighlighted = justSavedNextSlot?.key === slot.key;
+              const slotLabel = trSlot(slot, isMobileMode);
               return (
                 <div
                   key={slot.key}
@@ -741,12 +759,12 @@ export default function ContainerSheetDetail() {
                     gap: '4px',
                   }}>
                     <span style={{ fontSize: '0.77rem', fontWeight: 800, color: '#1e293b', lineHeight: 1.2 }}>
-                      {slot.label}
+                      {slotLabel}
                     </span>
                     {photo ? (
                       <CheckCircle2 size={15} color="#16a34a" style={{ flexShrink: 0 }} />
                     ) : !slot.required ? (
-                      <span style={{ fontSize: '0.65rem', color: '#64748b', fontWeight: 600 }}>Opt</span>
+                      <span style={{ fontSize: '0.65rem', color: '#64748b', fontWeight: 600 }}>{ml('opt_badge', 'Opt')}</span>
                     ) : null}
                   </div>
 
@@ -755,8 +773,8 @@ export default function ContainerSheetDetail() {
                     <div style={{ position: 'relative', aspectRatio: '4 / 3', background: '#0f172a' }}>
                       <img
                         src={photo.image}
-                        alt={slot.label}
-                        onClick={() => setLightboxPhoto({ ...photo, slotLabel: slot.label })}
+                        alt={slotLabel}
+                        onClick={() => setLightboxPhoto({ ...photo, slotLabel })}
                         style={{ width: '100%', height: '100%', objectFit: 'cover', cursor: 'pointer' }}
                       />
                     </div>
@@ -785,7 +803,7 @@ export default function ContainerSheetDetail() {
                       }}>
                         +
                       </div>
-                      <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#0f766e' }}>Tap to Click</span>
+                      <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#0f766e' }}>{ml('tap_to_click', 'Tap to Click')}</span>
                     </button>
                   )}
 
@@ -810,7 +828,7 @@ export default function ContainerSheetDetail() {
                             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px', cursor: 'pointer',
                           }}
                         >
-                          <RefreshCw size={12} /> Retake
+                          <RefreshCw size={12} /> {ml('retake', 'Retake')}
                         </button>
                         <button
                           type="button"
@@ -820,7 +838,7 @@ export default function ContainerSheetDetail() {
                             background: '#fef2f2', color: '#dc2626', cursor: 'pointer',
                             display: 'flex', alignItems: 'center', justifyContent: 'center',
                           }}
-                          title="Delete photo"
+                          title={ml('delete_photo_title', 'Delete photo')}
                         >
                           <Trash2 size={13} />
                         </button>
@@ -835,7 +853,7 @@ export default function ContainerSheetDetail() {
                           display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px', cursor: 'pointer',
                         }}
                       >
-                        <ImageIcon size={12} /> Pick from Gallery
+                        <ImageIcon size={12} /> {ml('pick_from_gallery', 'Pick from Gallery')}
                       </button>
                     )}
                   </div>
@@ -853,7 +871,7 @@ export default function ContainerSheetDetail() {
                 onClick={() => setActiveSectionIdx((i) => i - 1)}
                 style={{ flex: 1, padding: '0.75rem', borderRadius: '12px', fontWeight: 700 }}
               >
-                ← Previous Step
+                {ml('prev_step', '← Previous Step')}
               </button>
             )}
             {activeSectionIdx < sections.length - 1 && (
@@ -866,7 +884,7 @@ export default function ContainerSheetDetail() {
                   display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px',
                 }}
               >
-                Next Step <ChevronRight size={17} />
+                {ml('next_step', 'Next Step')} <ChevronRight size={17} />
               </button>
             )}
           </div>
@@ -880,10 +898,14 @@ export default function ContainerSheetDetail() {
             <div style={{ maxWidth: '560px', margin: '0 auto', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
               <div style={{ flex: 1 }}>
                 <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#0f172a' }}>
-                  {reqDone >= reqTotal ? `All ${reqTotal} Required Photos Done!` : `${reqDone} / ${reqTotal} Required Photos`}
+                  {reqDone >= reqTotal
+                    ? ml('all_required_done_bar', `All ${reqTotal} Required Photos Done!`, { total: reqTotal })
+                    : ml('required_photos_progress', `${reqDone} / ${reqTotal} Required Photos`, { done: reqDone, total: reqTotal })}
                 </div>
                 <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
-                  {sheet.status === 'draft' ? 'Saved automatically to ERP' : 'Submitted to office ERP'}
+                  {sheet.status === 'draft'
+                    ? ml('saved_auto_erp', 'Saved automatically to ERP')
+                    : ml('submitted_to_office', 'Submitted to office ERP')}
                 </div>
               </div>
               {sheet.status === 'draft' ? (
@@ -899,14 +921,14 @@ export default function ContainerSheetDetail() {
                     display: 'flex', alignItems: 'center', gap: '0.4rem',
                   }}
                 >
-                  <Send size={16} /> {submitting ? 'Submitting...' : 'Done & Submit'}
+                  <Send size={16} /> {submitting ? ml('submitting', 'Submitting...') : ml('done_and_submit', 'Done & Submit')}
                 </button>
               ) : (
                 <span style={{
                   padding: '0.6rem 0.9rem', borderRadius: '10px', background: '#dcfce7', color: '#15803d',
                   fontWeight: 800, fontSize: '0.84rem', display: 'inline-flex', alignItems: 'center', gap: '4px',
                 }}>
-                  <CheckCircle2 size={16} /> Submitted
+                  <CheckCircle2 size={16} /> {ml('submitted_badge', 'Submitted')}
                 </span>
               )}
             </div>
@@ -1107,10 +1129,10 @@ export default function ContainerSheetDetail() {
           }}>
             <div>
               <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 700, textTransform: 'uppercase' }}>
-                Review Photo
+                {ml('review_photo', 'Review Photo')}
               </div>
               <div style={{ fontSize: '1rem', fontWeight: 800 }}>
-                {pendingCapture.slot.label}
+                {trSlot(pendingCapture.slot, isMobileMode)}
               </div>
             </div>
             <button
@@ -1166,7 +1188,7 @@ export default function ContainerSheetDetail() {
                 cursor: 'pointer',
               }}
             >
-              <X size={24} strokeWidth={3} /> Delete / Retake
+              <X size={24} strokeWidth={3} /> {ml('delete_retake', 'Delete / Retake')}
             </button>
 
             <button
@@ -1190,7 +1212,7 @@ export default function ContainerSheetDetail() {
                 boxShadow: '0 6px 20px rgba(22, 163, 74, 0.45)',
               }}
             >
-              <Check size={24} strokeWidth={3} /> {uploading ? 'Saving Photo...' : 'Save & Next'}
+              <Check size={24} strokeWidth={3} /> {uploading ? ml('saving_photo', 'Saving Photo...') : ml('save_and_next', 'Save & Next')}
             </button>
           </div>
         </div>
@@ -1208,7 +1230,7 @@ export default function ContainerSheetDetail() {
           <div style={{ width: '100%', maxWidth: '960px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#fff', marginBottom: '0.75rem' }}>
             <span style={{ fontWeight: 700 }}>{lightboxPhoto.slotLabel}</span>
             <button type="button" onClick={() => setLightboxPhoto(null)} style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: '#fff', borderRadius: '8px', padding: '6px 10px', cursor: 'pointer' }}>
-              Close
+              {ml('close', 'Close')}
             </button>
           </div>
           <img
@@ -1253,7 +1275,7 @@ export default function ContainerSheetDetail() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header" style={{ padding: '0.7rem 1rem', flexShrink: 0 }}>
-              <h2 style={{ margin: 0, fontSize: '1.02rem' }}>Edit Container Details</h2>
+              <h2 style={{ margin: 0, fontSize: '1.02rem' }}>{ml('edit_sheet_title', 'Edit Container Details')}</h2>
               <button type="button" className="modal-close" style={{ padding: '0.3rem' }} onClick={() => setShowEditModal(false)}><X size={18} /></button>
             </div>
             <form
@@ -1286,7 +1308,7 @@ export default function ContainerSheetDetail() {
                 return (
                   <>
                     <div style={{ minWidth: 0 }}>
-                      <label style={lblStyle}>Container Number *</label>
+                      <label style={lblStyle}>{ml('container_number_label', 'Container Number *')}</label>
                       <input
                         type="text"
                         value={editForm.container_no || ''}
@@ -1297,17 +1319,17 @@ export default function ContainerSheetDetail() {
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
                       <div style={{ minWidth: 0 }}>
-                        <label style={lblStyle}>Factory Unit *</label>
+                        <label style={lblStyle}>{ml('factory_unit_label', 'Factory Unit *')}</label>
                         <CustomSelect
                           value={editForm.production_unit || ''}
                           onChange={(e) => setEditForm((p) => ({ ...p, production_unit: e.target.value }))}
                         >
-                          <option value="">Select Unit</option>
+                          <option value="">{ml('select_unit', 'Select Unit')}</option>
                           {units.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.unit_code})</option>)}
                         </CustomSelect>
                       </div>
                       <div style={{ minWidth: 0 }}>
-                        <label style={lblStyle}>Date *</label>
+                        <label style={lblStyle}>{ml('date_label', 'Date *')}</label>
                         <input
                           type="date"
                           value={editForm.inspection_date || ''}
@@ -1319,35 +1341,35 @@ export default function ContainerSheetDetail() {
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.55rem' }}>
                       <div style={{ minWidth: 0 }}>
-                        <label style={lblStyle}>Seal No. *</label>
+                        <label style={lblStyle}>{ml('seal_no_label', 'Seal No. *')}</label>
                         <input
                           type="text"
                           value={editForm.seal_no || ''}
                           onChange={(e) => setEditForm((p) => ({ ...p, seal_no: e.target.value.toUpperCase() }))}
-                          placeholder="e.g. KLIK 21516184"
+                          placeholder={ml('seal_no_ph', 'e.g. KLIK 21516184')}
                           style={inpStyle}
                           required
                         />
                       </div>
                       <div style={{ minWidth: 0 }}>
-                        <label style={lblStyle}>PO No. *</label>
+                        <label style={lblStyle}>{ml('po_no_label', 'PO No. *')}</label>
                         <input
                           type="text"
                           value={editForm.po_no || ''}
                           onChange={(e) => setEditForm((p) => ({ ...p, po_no: e.target.value }))}
-                          placeholder="e.g. 204269"
+                          placeholder={ml('po_no_ph', 'e.g. 204269')}
                           style={inpStyle}
                           required
                         />
                       </div>
                     </div>
                     <div style={{ minWidth: 0 }}>
-                      <label style={lblStyle}>Vehicle / Truck No. *</label>
+                      <label style={lblStyle}>{ml('vehicle_no_label', 'Vehicle / Truck No. *')}</label>
                       <input
                         type="text"
                         value={editForm.vehicle_no || ''}
                         onChange={(e) => setEditForm((p) => ({ ...p, vehicle_no: e.target.value.toUpperCase() }))}
-                        placeholder="e.g. RJ14 GB 1234"
+                        placeholder={ml('vehicle_no_ph', 'e.g. RJ14 GB 1234')}
                         style={inpStyle}
                         required
                       />
@@ -1377,19 +1399,19 @@ export default function ContainerSheetDetail() {
                       </div>
                     )}
                     <div style={{ minWidth: 0 }}>
-                      <label style={lblStyle}>Remarks</label>
+                      <label style={lblStyle}>{ml('remarks_label', 'Remarks')}</label>
                       <input
                         type="text"
                         value={editForm.remarks || ''}
                         onChange={(e) => setEditForm((p) => ({ ...p, remarks: e.target.value }))}
-                        placeholder="Any container damage/rust or loading note..."
+                        placeholder={ml('remarks_ph', 'Any container damage/rust or loading note...')}
                         style={inpStyle}
                       />
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '0.55rem', marginTop: '0.2rem' }}>
-                      <button type="button" className="btn-secondary" onClick={() => setShowEditModal(false)} style={{ height: '42px', padding: '0 1rem' }}>Cancel</button>
+                      <button type="button" className="btn-secondary" onClick={() => setShowEditModal(false)} style={{ height: '42px', padding: '0 1rem' }}>{ml('cancel', 'Cancel')}</button>
                       <button type="submit" className="btn-primary" disabled={savingMeta} style={{ height: '42px', backgroundColor: '#0d9488', borderColor: '#0d9488', fontWeight: 700 }}>
-                        {savingMeta ? 'Saving...' : 'Save Changes'}
+                        {savingMeta ? ml('saving', 'Saving...') : ml('save_changes', 'Save Changes')}
                       </button>
                     </div>
                   </>
