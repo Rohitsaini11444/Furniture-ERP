@@ -36,7 +36,7 @@ export default function StoreItemMasterPage() {
     base_rate: '0.00',
     current_rate: '0.00',
     weight: '',
-    default_status: 'charge',
+    default_status: 'non-charge',
     reorder_level: '10.00',
     tally_item_name: '',
     remark: '',

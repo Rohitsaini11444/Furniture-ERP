@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Warehouse, ArrowDownRight, ArrowUpRight, Plus, Search, RefreshCw,
@@ -145,6 +145,7 @@ export default function StoreManagement() {
 
   // Data states
   const [stockSummaryData, setStockSummaryData] = useState(null);
+  const stockSummaryReqIdRef = useRef(0);
   const [itemsList, setItemsList] = useState([]);
   const [categories, setCategories] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
@@ -508,22 +509,28 @@ export default function StoreManagement() {
 
   // Fetch only Stock Summary with Server-Side Pagination
   const fetchStockSummary = useCallback(async (targetPage = pageStockSummary, targetSearch = searchQuery, targetCategory = selectedCategory) => {
+    const reqId = ++stockSummaryReqIdRef.current;
+    const normalizedSearch = (targetSearch || '').trim();
     setLoading(true);
     try {
       const res = await api.get('/store/stock-summary/', {
         params: {
           page: targetPage,
           page_size: ITEMS_PER_PAGE,
-          search: targetSearch || undefined,
+          search: normalizedSearch || undefined,
           category: targetCategory || undefined,
         }
       });
+      if (reqId !== stockSummaryReqIdRef.current) return;
       setStockSummaryData(res.data);
       setLoadedTabs(prev => ({ ...prev, 'stock-summary': true }));
     } catch (err) {
+      if (reqId !== stockSummaryReqIdRef.current) return;
       console.error('Failed to load stock summary', err);
     } finally {
-      setLoading(false);
+      if (reqId === stockSummaryReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [pageStockSummary, searchQuery, selectedCategory]);
 
@@ -1067,6 +1074,7 @@ export default function StoreManagement() {
               id: d.id,
               isDraft: true,
               draftData: d.data,
+              issue_date: d.data?.issue_date || (d.savedAt ? new Date(d.savedAt).toISOString().split('T')[0] : 'Draft'),
               voucher_no: d.data?.voucher_no || 'DRAFT',
               contractor_name: contrObj?.full_name || contrObj?.username || 'Contractor',
               contractor_person_name: d.data?.contractor_person_name || 'Self',
@@ -1092,6 +1100,7 @@ export default function StoreManagement() {
             id: d.id,
             isDraft: true,
             draftData: d.data,
+            issue_date: d.data?.issue_date || (d.savedAt ? new Date(d.savedAt).toISOString().split('T')[0] : 'Draft'),
             voucher_no: d.data?.voucher_no || 'DRAFT',
             contractor_name: contrObj?.full_name || contrObj?.username || 'Contractor',
             contractor_person_name: d.data?.contractor_person_name || personObj?.name || 'Self',
@@ -3321,6 +3330,7 @@ export default function StoreManagement() {
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
               <thead style={{ backgroundColor: '#fff7ed', borderBottom: '2px solid #fed7aa' }}>
                 <tr>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#9a3412', whiteSpace: 'nowrap' }}>Date</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#9a3412' }}>Voucher No</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#9a3412' }}>Contractor</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#9a3412' }}>Contractor Person (Worker)</th>
@@ -3343,10 +3353,10 @@ export default function StoreManagement() {
               </thead>
               <tbody>
                 {loading ? (
-                  <TableSkeleton rows={8} cols={orderDailyIssue === 'draft' ? 12 : (canVoidVouchers ? 12 : 11)} />
+                  <TableSkeleton rows={8} cols={orderDailyIssue === 'draft' ? 13 : (canVoidVouchers ? 13 : 12)} />
                 ) : displayDailyIssues.length === 0 ? (
                   <tr>
-                    <td colSpan={orderDailyIssue === 'draft' ? 12 : (canVoidVouchers ? 12 : 11)} style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
+                    <td colSpan={orderDailyIssue === 'draft' ? 13 : (canVoidVouchers ? 13 : 12)} style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
                       {orderDailyIssue === 'draft' ? 'No daily issue drafts saved.' : 'No daily store issue records found.'}
                     </td>
                   </tr>
@@ -3372,6 +3382,7 @@ export default function StoreManagement() {
                         cursor: 'pointer'
                       }}
                     >
+                    <td style={{ padding: '0.85rem 1rem', whiteSpace: 'nowrap', color: '#334155' }}>{row.issue_date || '—'}</td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 700, color: '#0f172a' }}>{row.voucher_no}</td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>{row.contractor_name}</td>
                     <td style={{ padding: '0.85rem 1rem', color: '#1e293b' }}>{row.contractor_person_name || 'Self'}</td>
@@ -3505,6 +3516,9 @@ export default function StoreManagement() {
                   )}
                 </div>
 
+                <div style={{ fontSize: '0.75rem', color: '#64748b', marginBottom: '0.2rem' }}>
+                  Date: <span style={{ fontWeight: 700, color: '#334155' }}>{row.issue_date || '—'}</span>
+                </div>
                 <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#0f172a', marginBottom: '0.2rem' }}>
                   Contractor: {row.contractor_name}
                 </div>

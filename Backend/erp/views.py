@@ -8050,6 +8050,48 @@ class StoreStockAdjustmentViewSet(viewsets.ModelViewSet):
         return Response(StoreStockAdjustmentSerializer(adj).data)
 
 
+def _score_store_item_search(item_code, item_name, query):
+    """
+    Standard ERP item search over displayed identity fields (item_code, item_name).
+    - Case-insensitive with normalized whitespace.
+    - Multi-token AND matching: every space-separated term must match code or name.
+    - Returns a relevance rank (lower is better) or None if the item does not match.
+    """
+    norm_q = ' '.join((query or '').strip().lower().split())
+    if not norm_q:
+        return 0
+
+    code = ' '.join((item_code or '').strip().lower().split())
+    name = ' '.join((item_name or '').strip().lower().split())
+    combined = f'{code} {name}'.strip()
+    tokens = norm_q.split(' ')
+
+    # Every search token must appear in item_code or item_name
+    if not all(tok in combined for tok in tokens):
+        return None
+
+    # Split on common separators while preserving dimension chars like 1" or 5'120
+    name_words = [w for w in re.split(r'[\s\-_/(),.]+', name) if w]
+    code_words = [w for w in re.split(r'[\s\-_/(),.]+', code) if w]
+    all_words = code_words + name_words
+
+    if code == norm_q:
+        return 0
+    if name == norm_q:
+        return 1
+    if code.startswith(norm_q):
+        return 2
+    if name.startswith(norm_q):
+        return 3
+    if norm_q in name and any(w.startswith(tokens[0]) for w in name_words):
+        return 4
+    if norm_q in name or norm_q in code:
+        return 5
+    if all(any(w.startswith(tok) for w in all_words) for tok in tokens):
+        return 6
+    return 7
+
+
 class StoreStockSummaryView(APIView):
     """
     GET /api/store/stock-summary/
@@ -8214,14 +8256,21 @@ class StoreStockSummaryView(APIView):
                 'stock_percent': pct
             })
 
-        # Apply filtering for paginated table
+        # Apply filtering and relevance ranking for paginated table
         filtered_items = full_summary_list
         if search_query:
-            q_lower = search_query.lower()
-            filtered_items = [
-                it for it in filtered_items
-                if q_lower in it['item_code'].lower() or q_lower in it['item_name'].lower() or q_lower in it['category_name'].lower()
-            ]
+            scored_items = []
+            for it in filtered_items:
+                score = _score_store_item_search(it['item_code'], it['item_name'], search_query)
+                if score is not None:
+                    scored_items.append((
+                        score,
+                        (it['item_code'] or '').lower(),
+                        (it['item_name'] or '').lower(),
+                        it,
+                    ))
+            scored_items.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+            filtered_items = [entry[3] for entry in scored_items]
 
         if category_filter:
             c_lower = category_filter.lower()
