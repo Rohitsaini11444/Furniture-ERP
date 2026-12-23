@@ -22,6 +22,7 @@ const ALL_TILES = [
   { name: 'Store Management',       icon: <Warehouse size={28} />,     color: '#ea580c', link: '/store-management',  roles: ['admin', 'store_manager'] },
   { name: 'Tally Operator Portal',  icon: <ClipboardCheck size={28} />, color: '#0f766e', link: '/tally-portal',      roles: ['admin', 'tally_operator'] },
   { name: 'VCIF Container Sheets',  icon: <FileSpreadsheet size={28} />, color: '#0d9488', link: '/container-sheets', roles: ['admin', 'dispatcher', 'supervisor', 'merchant'] },
+  { name: 'Buyer Master Sheets',    icon: <Layers size={28} />,          color: '#4f46e5', link: '/buyer-master-sheets', roles: ['admin', 'dispatcher', 'supervisor', 'merchant'] },
   { name: 'Suppliers Master',       icon: <Truck size={28} />,         color: '#0284c7', link: '/suppliers',         roles: ['admin', 'supervisor', 'store_manager', 'tally_operator'] },
   { name: 'Audit Trail Logs',       icon: <ShieldCheck size={28} />,   color: '#dc2626', link: '/audit-trail',       roles: ['admin'] },
   { name: 'Presentation & Tools',    icon: <Sparkles size={28} />,      color: '#8b5cf6', link: '/tools',             roles: ['admin'] },
@@ -846,6 +847,9 @@ function Dashboard() {
               <Link to="/container-sheets" className="quick-action-btn">
                 <FileSpreadsheet size={16} color="#0d9488" /> VCIF Container Sheets
               </Link>
+              <Link to="/buyer-master-sheets" className="quick-action-btn">
+                <Layers size={16} color="#4f46e5" /> Buyer Master Sheets
+              </Link>
             </>
           ) : (
             <>
@@ -860,6 +864,9 @@ function Dashboard() {
               </Link>
               <Link to="/container-sheets" className="quick-action-btn">
                 <FileSpreadsheet size={16} color="#0d9488" /> VCIF Container Sheets
+              </Link>
+              <Link to="/buyer-master-sheets" className="quick-action-btn">
+                <Layers size={16} color="#4f46e5" /> Buyer Master Sheets
               </Link>
               <Link to="/tools" className="quick-action-btn">
                 <Sparkles size={16} color="#8b5cf6" /> Generate PPT Presentation

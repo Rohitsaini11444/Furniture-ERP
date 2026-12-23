@@ -2232,6 +2232,131 @@ class ContainerSheetPhoto(models.Model):
         return f"{self.sheet.container_no} — {self.label} ({self.slot_key})"
 
 
+# ───────────────────────────── Buyer Master Sheet (Brand PPT) Models ──────────────────────────────────
+
+class BuyerMasterSheetStatus(models.TextChoices):
+    DRAFT = 'draft', 'In Progress'
+    SUBMITTED = 'submitted', 'Ready for Download'
+    DOWNLOADED = 'downloaded', 'Downloaded'
+
+
+class BuyerMasterSheetCategory(models.TextChoices):
+    WHOLE_ITEM = 'whole_item', 'Whole Item'
+    TAGS_STICKERS = 'tags_stickers', 'Tags & Stickers'
+    GREEN_SEAL = 'green_seal', 'Green Seal'
+    CARTON_STICKERS = 'carton_stickers', 'Carton & Stickers'
+
+
+class BuyerMasterSheet(models.Model):
+    """
+    Mobile photo collection sheet for Buyer Master / Brand PPT decks.
+    One sheet belongs to one Buyer (dynamic FK to Buyer table) and holds 1+ manual PO slides.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    buyer = models.ForeignKey(
+        Buyer,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='buyer_master_sheets',
+        verbose_name="Buyer",
+    )
+    production_unit = models.ForeignKey(
+        ProductionUnit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='buyer_master_sheets',
+        verbose_name="Factory Unit",
+    )
+    sheet_date = models.DateField(default=timezone.localdate, db_index=True, verbose_name="Sheet Date")
+    status = models.CharField(
+        max_length=20,
+        choices=BuyerMasterSheetStatus.choices,
+        default=BuyerMasterSheetStatus.DRAFT,
+        db_index=True,
+    )
+    remarks = models.TextField(blank=True, null=True, verbose_name="Remarks / Notes")
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='created_buyer_master_sheets',
+    )
+    submitted_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='submitted_buyer_master_sheets',
+    )
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    last_downloaded_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='downloaded_buyer_master_sheets',
+    )
+    last_downloaded_at = models.DateTimeField(null=True, blank=True)
+    download_count = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = "Buyer Master Sheet"
+        verbose_name_plural = "Buyer Master Sheets"
+
+    def __str__(self):
+        buyer_name = self.buyer.name if self.buyer_id and self.buyer else "No Buyer"
+        return f"Buyer Master Sheet — {buyer_name} ({self.get_status_display()})"
+
+
+class BuyerMasterSheetPO(models.Model):
+    """One PO inside a BuyerMasterSheet; corresponds to exactly one photo collage slide in the exported PPT."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    sheet = models.ForeignKey(BuyerMasterSheet, on_delete=models.CASCADE, related_name='pos')
+    po_number = models.CharField(max_length=100, db_index=True, verbose_name="PO No.")
+    sequence_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['sequence_order', 'created_at']
+        verbose_name = "Buyer Master Sheet PO"
+        verbose_name_plural = "Buyer Master Sheet POs"
+
+    def __str__(self):
+        return f"PO # {self.po_number}"
+
+
+class BuyerMasterSheetPhoto(models.Model):
+    """Ordered photo belonging to a specific PO slide and one of the 4 canonical sequence categories."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    po = models.ForeignKey(BuyerMasterSheetPO, on_delete=models.CASCADE, related_name='photos')
+    category = models.CharField(
+        max_length=30,
+        choices=BuyerMasterSheetCategory.choices,
+        db_index=True,
+    )
+    sequence_order = models.PositiveIntegerField(default=0)
+    image = models.ImageField(upload_to='buyer_master_sheets/%Y/%m/', verbose_name="Buyer Master Photo")
+    notes = models.CharField(max_length=255, blank=True, default='')
+    uploaded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
+    captured_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['sequence_order', 'captured_at']
+        verbose_name = "Buyer Master Sheet Photo"
+        verbose_name_plural = "Buyer Master Sheet Photos"
+
+    def __str__(self):
+        return f"{self.po.po_number} — {self.get_category_display()} #{self.sequence_order}"
+
+
 # ───────────────────────────── Global Enterprise Audit Trail Model ──────────────────────────────────────
 
 class AuditAction(models.TextChoices):

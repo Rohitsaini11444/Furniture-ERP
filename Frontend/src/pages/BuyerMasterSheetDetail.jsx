@@ -1,0 +1,1533 @@
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { useParams, useNavigate } from 'react-router-dom';
+import {
+  ArrowLeft, Camera, Check, X, Trash2, Download, Plus, Edit3, Building2, Calendar,
+  Image as ImageIcon, ChevronRight, ChevronLeft, ZoomIn, Send, RotateCcw,
+  CheckCircle2, AlertTriangle, Presentation
+} from 'lucide-react';
+import api from '../api/axios';
+import { useAuth } from '../context/AuthContext';
+import CustomSelect from '../components/CustomSelect';
+import { useBuyerMasterSheetLang, VcifLangToggle } from '../utils/buyerMasterSheetI18n';
+
+const STATUS_META = {
+  draft: { label: 'In Progress', bg: '#fef3c7', color: '#b45309', border: '#fde68a' },
+  submitted: { label: 'Ready for Download', bg: '#dcfce7', color: '#15803d', border: '#bbf7d0' },
+  downloaded: { label: 'Downloaded', bg: '#e0f2fe', color: '#0369a1', border: '#bae6fd' },
+};
+
+const DEFAULT_CATEGORIES = [
+  {
+    key: 'whole_item',
+    order: 1,
+    short_title: '1. Whole Item',
+    title: 'Whole Item Image',
+    instruction: 'Take a clear photo of the full product / item first.',
+    required: true,
+  },
+  {
+    key: 'tags_stickers',
+    order: 2,
+    short_title: '2. Tags & Stickers',
+    title: 'Tags & Stickers on Item',
+    instruction: 'Capture hang tags (front & back), warning tags, care/law labels, fabric stickers, pouches, and felt pads.',
+    required: true,
+  },
+  {
+    key: 'green_seal',
+    order: 3,
+    short_title: '3. Green Seal',
+    title: 'Green Seal Images',
+    instruction: 'Capture clear front and back photos of the green seal tag.',
+    required: true,
+  },
+  {
+    key: 'carton_stickers',
+    order: 4,
+    short_title: '4. Carton & Stickers',
+    title: 'Carton & Its Stickers',
+    instruction: 'Capture polybag sticker, master carton, price/barcode sticker, and carton shipping mark label.',
+    required: true,
+  },
+];
+
+function formatPoLine(poNumbers) {
+  const cleaned = (poNumbers || []).map((p) => String(p || '').trim()).filter(Boolean);
+  if (cleaned.length === 0) return 'PO # -';
+  if (cleaned.length === 1) return `PO # ${cleaned[0]}`;
+  if (cleaned.length === 2) return `PO # ${cleaned[0]} & ${cleaned[1]}`;
+  return `PO # ${cleaned.slice(0, -1).join(', ')} & ${cleaned[cleaned.length - 1]}`;
+}
+
+/**
+ * Mirrors backend buyer_master_sheet_exporter._compute_row_layout so the Office
+ * 16:9 Slide Preview matches the exported PowerPoint (.pptx) layout closely.
+ */
+function computeSlideRows(photos, aspectMap) {
+  const n = photos.length;
+  if (n === 0) return [];
+  const SLIDE_W = 13.333;
+  const SLIDE_H = 7.5;
+  const MARGIN_X = 0.20;
+  const MARGIN_Y = 0.14;
+  const GAP_X = 0.10;
+  const GAP_Y = 0.10;
+  const usableW = SLIDE_W - 2 * MARGIN_X;
+  const usableH = SLIDE_H - 2 * MARGIN_Y;
+  const ars = photos.map((p) => aspectMap[p.id] || 1.0);
+
+  if (n === 1) {
+    const ar = ars[0];
+    const h = Math.min(usableH, usableW / ar);
+    const w = h * ar;
+    return [[{ photo: photos[0], left: (MARGIN_X + (usableW - w) / 2) / SLIDE_W, top: (MARGIN_Y + (usableH - h) / 2) / SLIDE_H, width: w / SLIDE_W, height: h / SLIDE_H }]];
+  }
+
+  const pack = (targetH) => {
+    const rows = [];
+    let cur = [];
+    let curW = 0;
+    const maxRowW = usableW * 1.05;
+    ars.forEach((ar, idx) => {
+      const w = ar * targetH;
+      const nextW = curW + (cur.length ? GAP_X : 0) + w;
+      if (cur.length && nextW > maxRowW) {
+        rows.push(cur);
+        cur = [idx];
+        curW = w;
+      } else {
+        cur.push(idx);
+        curW = nextW;
+      }
+    });
+    if (cur.length) rows.push(cur);
+    return rows;
+  };
+
+  const evalLayout = (targetH) => {
+    const rows = pack(targetH);
+    const heights = rows.map((row, rIdx) => {
+      const sumAr = row.reduce((acc, i) => acc + ars[i], 0);
+      const rowGaps = GAP_X * (row.length - 1);
+      const fitH = sumAr > 0 ? (usableW - rowGaps) / sumAr : targetH;
+      const isLast = rIdx === rows.length - 1;
+      if (rows.length > 1 && isLast && fitH > targetH * 1.15) return Math.max(0.2, targetH * 0.96);
+      return Math.max(0.2, Math.min(fitH, targetH * 1.12));
+    });
+    const totalH = heights.reduce((a, b) => a + b, 0) + GAP_Y * (rows.length - 1);
+    return { rows, heights, totalH };
+  };
+
+  let lo = 0.25;
+  let hi = usableH;
+  let best = evalLayout(lo);
+  for (let iter = 0; iter < 28; iter += 1) {
+    const mid = (lo + hi) / 2;
+    const cand = evalLayout(mid);
+    if (cand.totalH <= usableH) {
+      best = cand;
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+
+  const totalGapsY = GAP_Y * (best.rows.length - 1);
+  const availH = Math.max(0.2, usableH - totalGapsY);
+  const sumH = best.heights.reduce((a, b) => a + b, 0);
+  if (sumH > availH && sumH > 0) {
+    const sc = availH / sumH;
+    best.heights = best.heights.map((h) => h * sc);
+    best.totalH = availH + totalGapsY;
+  }
+
+  const placements = [];
+  let curTop = MARGIN_Y + Math.max(0, (usableH - best.totalH) / 2);
+  best.rows.forEach((row, rIdx) => {
+    const rowH = best.heights[rIdx];
+    const sumAr = row.reduce((acc, i) => acc + ars[i], 0);
+    const rowGaps = GAP_X * (row.length - 1);
+    let effH = rowH;
+    let natW = sumAr * effH + rowGaps;
+    if (natW > usableW && sumAr > 0) {
+      effH = Math.max(0.15, (usableW - rowGaps) / sumAr);
+      natW = sumAr * effH + rowGaps;
+    }
+    let curLeft = MARGIN_X + Math.max(0, (usableW - natW) / 2);
+    const rowTop = curTop + (rowH - effH) / 2;
+    const items = row.map((idx) => {
+      const w = ars[idx] * effH;
+      const item = {
+        photo: photos[idx],
+        left: curLeft / SLIDE_W,
+        top: rowTop / SLIDE_H,
+        width: w / SLIDE_W,
+        height: effH / SLIDE_H,
+      };
+      curLeft += w + GAP_X;
+      return item;
+    });
+    placements.push(items);
+    curTop += rowH + GAP_Y;
+  });
+
+  return placements;
+}
+
+/**
+ * Client-side canvas compression keeps mobile uploads fast over Cloudflare Tunnel.
+ */
+async function compressImageFile(file, maxDim = 1500, quality = 0.85) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      try {
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob(
+          (blob) => {
+            URL.revokeObjectURL(objectUrl);
+            if (blob) {
+              const safeName = (file.name || 'photo').replace(/\.[^.]+$/, '') + '.jpg';
+              resolve(new File([blob], safeName, { type: 'image/jpeg' }));
+            } else {
+              resolve(file);
+            }
+          },
+          'image/jpeg',
+          quality
+        );
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        resolve(file);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(file);
+    };
+    img.src = objectUrl;
+  });
+}
+
+export default function BuyerMasterSheetDetail() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const { isDispatcher } = useAuth();
+
+  const [sheet, setSheet] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [toast, setToast] = useState(null);
+
+  const [activePoIdx, setActivePoIdx] = useState(0);
+  const [activeCatIdx, setActiveCatIdx] = useState(0);
+  const [viewMode, setViewMode] = useState(() => (isDispatcher ? 'mobile' : (window.innerWidth < 768 ? 'mobile' : 'preview')));
+  const isMobileMode = viewMode === 'mobile';
+
+  const { lang, setLang, tr, trCategory } = useBuyerMasterSheetLang();
+  const ml = useCallback((key, fallback, vars) => tr(key, fallback, vars, isMobileMode), [tr, isMobileMode]);
+  const getStatusLabel = useCallback((status) => {
+    const meta = STATUS_META[status] || STATUS_META.draft;
+    const key = status === 'submitted' ? 'status_submitted' : (status === 'downloaded' ? 'status_downloaded' : 'status_draft');
+    return ml(key, meta.label);
+  }, [ml]);
+
+  // Camera capture review overlay (for single camera shots)
+  const [pendingCapture, setPendingCapture] = useState(null); // { poId, category, file, previewUrl }
+  const [uploading, setUploading] = useState(false);
+
+  // Lightbox
+  const [lightboxPhoto, setLightboxPhoto] = useState(null);
+
+  // Aspect ratios measured in browser for live 16:9 PPT preview
+  const [aspectMap, setAspectMap] = useState({});
+
+  // Action states
+  const [submitting, setSubmitting] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [editForm, setEditForm] = useState({});
+  const [editErr, setEditErr] = useState('');
+  const [savingMeta, setSavingMeta] = useState(false);
+  const [units, setUnits] = useState([]);
+  const [buyers, setBuyers] = useState([]);
+
+  // PO Modal (Add / Edit PO)
+  const [poModal, setPoModal] = useState(null); // { mode: 'add'|'edit', poId?, value: '' }
+  const [savingPo, setSavingPo] = useState(false);
+
+  const cameraInputRef = useRef(null);
+  const galleryInputRef = useRef(null);
+  const uploadTargetRef = useRef({ poId: null, category: null });
+
+  const showToast = (type, text) => {
+    setToast({ type, text });
+    setTimeout(() => setToast(null), 3200);
+  };
+
+  const fetchSheet = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const res = await api.get(`/buyer-master-sheets/${id}/`);
+      setSheet(res.data);
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || 'Could not load Buyer Master Sheet.');
+    } finally {
+      setLoading(false);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    fetchSheet();
+  }, [fetchSheet]);
+
+  useEffect(() => {
+    if (!showEditModal) return;
+    api.get('/production-units/', { params: { nopage: true } }).then((r) => setUnits(r.data.results || r.data || [])).catch(() => {});
+    api.get('/buyers/', { params: { nopage: true } }).then((r) => setBuyers(r.data.results || r.data || [])).catch(() => {});
+  }, [showEditModal]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingCapture?.previewUrl) URL.revokeObjectURL(pendingCapture.previewUrl);
+    };
+  }, [pendingCapture]);
+
+  const categories = useMemo(() => sheet?.categories_schema || DEFAULT_CATEGORIES, [sheet]);
+  const pos = useMemo(() => sheet?.pos || [], [sheet]);
+
+  useEffect(() => {
+    if (pos.length > 0 && activePoIdx >= pos.length) {
+      setActivePoIdx(pos.length - 1);
+    }
+  }, [pos.length, activePoIdx]);
+
+  const activePo = pos[activePoIdx] || pos[0] || null;
+  const activeCategory = categories[activeCatIdx] || categories[0];
+
+  // Track natural aspect ratios of all loaded images for faithful Office PPT preview
+  useEffect(() => {
+    const allPhotos = pos.flatMap((po) => po.photos || []);
+    allPhotos.forEach((p) => {
+      if (aspectMap[p.id] || !p.image) return;
+      const img = new Image();
+      img.onload = () => {
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          setAspectMap((prev) => (prev[p.id] ? prev : { ...prev, [p.id]: img.naturalWidth / img.naturalHeight }));
+        }
+      };
+      img.src = p.image;
+    });
+  }, [pos, aspectMap]);
+
+  const activePoPhotosByCategory = useMemo(() => {
+    const grouped = {};
+    categories.forEach((c) => { grouped[c.key] = []; });
+    (activePo?.photos || []).forEach((p) => {
+      if (!grouped[p.category]) grouped[p.category] = [];
+      grouped[p.category].push(p);
+    });
+    return grouped;
+  }, [activePo, categories]);
+
+  const triggerCamera = (poId, category) => {
+    uploadTargetRef.current = { poId, category };
+    if (cameraInputRef.current) {
+      cameraInputRef.current.value = '';
+      cameraInputRef.current.click();
+    }
+  };
+
+  const triggerGallery = (poId, category) => {
+    uploadTargetRef.current = { poId, category };
+    if (galleryInputRef.current) {
+      galleryInputRef.current.value = '';
+      galleryInputRef.current.click();
+    }
+  };
+
+  const handleCameraPicked = (e) => {
+    const file = e.target.files?.[0];
+    const { poId, category } = uploadTargetRef.current;
+    if (!file || !poId || !category) return;
+    const previewUrl = URL.createObjectURL(file);
+    setPendingCapture({ poId, category, file, previewUrl });
+    e.target.value = '';
+  };
+
+  const uploadFilesDirect = async (poId, category, fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length || !poId || !category) return;
+    setUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('po_id', poId);
+      fd.append('category', category);
+      for (const file of files) {
+        const compressed = await compressImageFile(file);
+        fd.append('images', compressed, compressed.name || 'photo.jpg');
+      }
+      const res = await api.post(`/buyer-master-sheets/${id}/upload-photo/`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setSheet(res.data.sheet);
+      showToast('success', ml('upload_success_toast', `${files.length} photo(s) saved!`, { count: files.length }));
+    } catch (err) {
+      showToast('error', err.response?.data?.detail || ml('upload_failed', 'Upload failed. Please try again.'));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleGalleryPicked = async (e) => {
+    const { poId, category } = uploadTargetRef.current;
+    const files = e.target.files;
+    if (!files?.length || !poId || !category) return;
+    await uploadFilesDirect(poId, category, files);
+    e.target.value = '';
+  };
+
+  const handleRejectCapture = () => {
+    const target = pendingCapture;
+    if (pendingCapture?.previewUrl) URL.revokeObjectURL(pendingCapture.previewUrl);
+    setPendingCapture(null);
+    if (target) triggerCamera(target.poId, target.category);
+  };
+
+  const handleCancelCapture = () => {
+    if (pendingCapture?.previewUrl) URL.revokeObjectURL(pendingCapture.previewUrl);
+    setPendingCapture(null);
+  };
+
+  const handleConfirmCapture = async () => {
+    if (!pendingCapture || uploading) return;
+    const { poId, category, file, previewUrl } = pendingCapture;
+    setUploading(true);
+    try {
+      const compressed = await compressImageFile(file);
+      const fd = new FormData();
+      fd.append('po_id', poId);
+      fd.append('category', category);
+      fd.append('images', compressed, compressed.name || 'photo.jpg');
+      const res = await api.post(`/buyer-master-sheets/${id}/upload-photo/`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setSheet(res.data.sheet);
+      URL.revokeObjectURL(previewUrl);
+      setPendingCapture(null);
+      showToast('success', ml('upload_success_toast', '1 photo saved!', { count: 1 }));
+    } catch (err) {
+      showToast('error', err.response?.data?.detail || ml('upload_failed', 'Upload failed. Please try again.'));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleDeletePhoto = async (photo) => {
+    if (!window.confirm(ml('delete_photo_confirm', 'Delete this photo?'))) return;
+    try {
+      const res = await api.delete(`/buyer-master-sheets/${id}/delete-photo/`, {
+        params: { photo_id: photo.id },
+      });
+      setSheet(res.data.sheet);
+      if (lightboxPhoto?.id === photo.id) setLightboxPhoto(null);
+      showToast('success', ml('deleted_photo_toast', 'Photo removed.'));
+    } catch (err) {
+      showToast('error', err.response?.data?.detail || 'Could not remove photo.');
+    }
+  };
+
+  const handleMovePhoto = async (photoId, payload) => {
+    try {
+      const res = await api.post(`/buyer-master-sheets/${id}/move-photo/`, {
+        photo_id: photoId,
+        ...payload,
+      });
+      setSheet(res.data.sheet);
+    } catch (err) {
+      showToast('error', err.response?.data?.detail || 'Could not move photo.');
+    }
+  };
+
+  const handleSavePoModal = async (e) => {
+    e.preventDefault();
+    const val = (poModal?.value || '').trim();
+    if (!val) return;
+    setSavingPo(true);
+    try {
+      if (poModal.mode === 'add') {
+        const res = await api.post(`/buyer-master-sheets/${id}/add-po/`, { po_number: val });
+        setSheet(res.data.sheet);
+        setActivePoIdx((res.data.sheet.pos || []).length - 1);
+        setActiveCatIdx(0);
+      } else {
+        const res = await api.patch(`/buyer-master-sheets/${id}/update-po/`, {
+          po_id: poModal.poId,
+          po_number: val,
+        });
+        setSheet(res.data.sheet);
+      }
+      setPoModal(null);
+    } catch (err) {
+      showToast('error', err.response?.data?.detail || 'Could not save PO.');
+    } finally {
+      setSavingPo(false);
+    }
+  };
+
+  const handleDeletePo = async (po) => {
+    if (pos.length <= 1) {
+      showToast('error', ml('cannot_delete_last_po', 'A sheet must keep at least one PO.'));
+      return;
+    }
+    if (!window.confirm(ml('delete_po_confirm', `Delete PO # ${po.po_number} and all its photos?`, { po: po.po_number }))) {
+      return;
+    }
+    try {
+      const res = await api.delete(`/buyer-master-sheets/${id}/delete-po/`, {
+        params: { po_id: po.id },
+      });
+      setSheet(res.data.sheet);
+      setActivePoIdx(0);
+    } catch (err) {
+      showToast('error', err.response?.data?.detail || 'Could not delete PO.');
+    }
+  };
+
+  const handleSubmitSheet = async () => {
+    if (!sheet) return;
+    const totalPhotos = sheet.photo_count || 0;
+    if (totalPhotos === 0) return;
+    const ok = window.confirm(
+      ml(
+        'submit_confirm',
+        `Submit this Buyer Master Sheet to the office ERP with ${totalPhotos} photo(s) across ${pos.length} PO slide(s)?`,
+        { photos: totalPhotos, pos: pos.length }
+      )
+    );
+    if (!ok) return;
+    setSubmitting(true);
+    try {
+      const res = await api.post(`/buyer-master-sheets/${id}/submit/`);
+      setSheet(res.data.sheet);
+      showToast('success', ml('submitted_toast', 'Submitted! Office ERP can now download the Brand PPT.'));
+    } catch (err) {
+      showToast('error', err.response?.data?.detail || 'Failed to submit sheet.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleReopenSheet = async () => {
+    try {
+      const res = await api.post(`/buyer-master-sheets/${id}/reopen/`);
+      setSheet(res.data.sheet);
+      showToast('success', ml('reopened_toast', 'Sheet reopened for photo edits.'));
+    } catch (err) {
+      showToast('error', err.response?.data?.detail || 'Could not reopen sheet.');
+    }
+  };
+
+  const handleDownloadPpt = async () => {
+    if (!sheet) return;
+    setDownloading(true);
+    try {
+      const res = await api.get(`/buyer-master-sheets/${sheet.id}/export-pptx/`, {
+        responseType: 'blob',
+      });
+      const safeBuyer = (sheet.buyer_name || 'Buyer').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+      const safePos = (sheet.po_numbers || []).map((p) => String(p).replace(/[^A-Za-z0-9]+/g, '')).filter(Boolean).join('_').slice(0, 40);
+      const filename = safePos ? `Brand_PPT_${safeBuyer || 'Buyer'}_PO_${safePos}.pptx` : `Brand_PPT_${safeBuyer || 'Buyer'}.pptx`;
+      const url = window.URL.createObjectURL(
+        new Blob([res.data], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' })
+      );
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', filename);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      showToast('success', `Downloaded ${filename}`);
+      fetchSheet();
+    } catch {
+      showToast('error', 'Failed to export Brand PPT.');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const openEditModal = () => {
+    setEditErr('');
+    setEditForm({
+      buyer: sheet.buyer || '',
+      production_unit: sheet.production_unit || '',
+      sheet_date: sheet.sheet_date || '',
+      remarks: sheet.remarks || '',
+    });
+    setShowEditModal(true);
+  };
+
+  const handleSaveMetadata = async (e) => {
+    e.preventDefault();
+    if (!editForm.buyer) {
+      setEditErr(ml('err_buyer', 'Please select a Buyer.'));
+      return;
+    }
+    if (!editForm.production_unit) {
+      setEditErr(ml('err_unit', 'Please select Factory Unit.'));
+      return;
+    }
+    if (!editForm.sheet_date) {
+      setEditErr(ml('err_date', 'Please select Date.'));
+      return;
+    }
+    setSavingMeta(true);
+    setEditErr('');
+    try {
+      const res = await api.patch(`/buyer-master-sheets/${id}/`, {
+        buyer: editForm.buyer,
+        production_unit: editForm.production_unit,
+        sheet_date: editForm.sheet_date,
+        remarks: (editForm.remarks || '').trim() || null,
+      });
+      setSheet(res.data);
+      setShowEditModal(false);
+      showToast('success', ml('details_updated_toast', 'Details updated.'));
+    } catch (err) {
+      const msg = err.response?.data?.detail ||
+        Object.values(err.response?.data || {}).flat().join(' ') ||
+        ml('err_update', 'Failed to update details.');
+      setEditErr(msg);
+    } finally {
+      setSavingMeta(false);
+    }
+  };
+
+  if (loading) {
+    return <div style={{ textAlign: 'center', padding: '3rem', color: '#64748b' }}>{ml('loading_sheet', 'Loading Buyer Master Sheet...')}</div>;
+  }
+
+  if (errorMsg || !sheet) {
+    return (
+      <div style={{ maxWidth: '480px', margin: '2rem auto', textAlign: 'center', padding: '2rem', background: '#fff', borderRadius: '16px', border: '1px solid #e2e8f0' }}>
+        <AlertTriangle size={36} color="#dc2626" style={{ marginBottom: '0.5rem' }} />
+        <h3 style={{ margin: '0 0 0.5rem 0' }}>{ml('cannot_open_title', 'Cannot Open Buyer Master Sheet')}</h3>
+        <p style={{ color: '#64748b', fontSize: '0.9rem' }}>{errorMsg || ml('cannot_open_default', 'Could not load sheet.')}</p>
+        <button className="btn-secondary" onClick={() => navigate('/buyer-master-sheets')}>{ml('back_to_list', 'Back to List')}</button>
+      </div>
+    );
+  }
+
+  const st = STATUS_META[sheet.status] || STATUS_META.draft;
+  const totalPhotos = sheet.photo_count || 0;
+  const activeStepPhotos = activeCategory ? (activePoPhotosByCategory[activeCategory.key] || []) : [];
+
+  return (
+    <div style={{ maxWidth: viewMode === 'mobile' ? '560px' : '1360px', margin: '0 auto', paddingBottom: viewMode === 'mobile' ? '6.5rem' : '2.5rem' }}>
+      {/* Hidden Camera & Gallery inputs */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleCameraPicked}
+        style={{ display: 'none' }}
+      />
+      <input
+        ref={galleryInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        onChange={handleGalleryPicked}
+        style={{ display: 'none' }}
+      />
+
+      {toast && (
+        <div style={{
+          position: 'fixed', top: '72px', left: '50%', transform: 'translateX(-50%)', zIndex: 10002,
+          background: toast.type === 'error' ? '#dc2626' : '#4338ca', color: '#fff',
+          padding: '0.75rem 1.2rem', borderRadius: '999px', fontWeight: 700, fontSize: '0.88rem',
+          boxShadow: '0 10px 25px rgba(0,0,0,0.22)', maxWidth: '92vw', textAlign: 'center',
+        }}>
+          {toast.text}
+        </div>
+      )}
+
+      {/* ── Top Header Card ── */}
+      <div style={{
+        background: '#ffffff',
+        border: '1px solid #e2e8f0',
+        borderRadius: '16px',
+        padding: viewMode === 'mobile' ? '0.9rem 1rem' : '1.15rem 1.35rem',
+        marginBottom: '0.9rem',
+        boxShadow: '0 2px 8px rgba(15,23,42,0.04)',
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
+            <button
+              type="button"
+              onClick={() => navigate('/buyer-master-sheets')}
+              style={{
+                width: '38px', height: '38px', borderRadius: '10px', border: '1px solid #e2e8f0',
+                background: '#f8fafc', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+              }}
+              title={ml('back_to_list', 'Back to list')}
+            >
+              <ArrowLeft size={19} color="#334155" />
+            </button>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <h1 style={{ margin: 0, fontSize: viewMode === 'mobile' ? '1.15rem' : '1.35rem', fontWeight: 800, color: '#0f172a' }}>
+                  {sheet.buyer_name || 'Buyer'}
+                </h1>
+                <span style={{
+                  background: st.bg, color: st.color, border: `1px solid ${st.border}`,
+                  padding: '2px 10px', borderRadius: '999px', fontSize: '0.73rem', fontWeight: 700,
+                }}>
+                  {getStatusLabel(sheet.status)}
+                </span>
+              </div>
+              <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '3px', display: 'flex', flexWrap: 'wrap', gap: '0.6rem' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                  <Building2 size={13} /> {sheet.unit_name || ml('no_unit', 'No Unit')}
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                  <Calendar size={13} /> {sheet.sheet_date}
+                </span>
+                <span>{formatPoLine(sheet.po_numbers)}</span>
+                <span>• <strong>{totalPhotos}</strong> photos • <strong>{pos.length + 1}</strong> slides</span>
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+            {isMobileMode && <VcifLangToggle lang={lang} onChange={setLang} tone="light" />}
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={openEditModal}
+              style={{ padding: '0.45rem 0.75rem', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+            >
+              <Edit3 size={14} /> {ml('details_btn', 'Details')}
+            </button>
+
+            {!isDispatcher && (
+              <>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setViewMode((m) => (m === 'preview' ? 'mobile' : 'preview'))}
+                  style={{ padding: '0.45rem 0.75rem', fontSize: '0.8rem' }}
+                >
+                  {viewMode === 'preview' ? 'Step Capture View' : 'Slide Preview & Arrange'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadPpt}
+                  disabled={downloading || totalPhotos === 0}
+                  style={{
+                    padding: '0.5rem 0.95rem', borderRadius: '10px', border: 'none',
+                    background: totalPhotos === 0 ? '#e2e8f0' : '#4f46e5',
+                    color: totalPhotos === 0 ? '#94a3b8' : '#ffffff',
+                    fontWeight: 700, fontSize: '0.84rem', cursor: totalPhotos === 0 ? 'not-allowed' : 'pointer',
+                    display: 'inline-flex', alignItems: 'center', gap: '0.4rem',
+                  }}
+                >
+                  <Download size={15} /> {downloading ? 'Generating PPT...' : 'Download Brand PPT'}
+                </button>
+              </>
+            )}
+
+            {sheet.status !== 'draft' && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={handleReopenSheet}
+                style={{ padding: '0.45rem 0.75rem', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+              >
+                <RotateCcw size={14} /> {ml('reopen_btn', 'Reopen')}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* ── PO Slide Selector Strip (1 PO = 1 Slide) ── */}
+      <div style={{
+        background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '14px',
+        padding: '0.75rem 0.9rem', marginBottom: '0.9rem',
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.55rem' }}>
+          <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>
+            {ml('slide_cover_label', 'Slide 1: Cover')} &nbsp;→&nbsp; {pos.length} PO Slide{pos.length !== 1 ? 's' : ''}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPoModal({ mode: 'add', value: '' })}
+            style={{
+              padding: '0.35rem 0.75rem', borderRadius: '999px', border: '1px dashed #4f46e5',
+              background: '#eef2ff', color: '#4338ca', fontSize: '0.78rem', fontWeight: 800,
+              cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '3px',
+            }}
+          >
+            <Plus size={14} /> {ml('add_po_btn', 'Add PO')}
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.5rem', overflowX: 'auto', paddingBottom: '2px' }}>
+          {pos.map((po, idx) => {
+            const isActive = idx === activePoIdx;
+            return (
+              <div
+                key={po.id}
+                onClick={() => setActivePoIdx(idx)}
+                style={{
+                  flexShrink: 0,
+                  display: 'flex', alignItems: 'center', gap: '0.45rem',
+                  padding: '0.5rem 0.85rem', borderRadius: '12px', cursor: 'pointer',
+                  border: isActive ? '2px solid #4f46e5' : '1px solid #e2e8f0',
+                  background: isActive ? '#eef2ff' : '#f8fafc',
+                  color: isActive ? '#3730a3' : '#334155',
+                  fontWeight: 700, fontSize: '0.83rem',
+                }}
+              >
+                <span style={{ fontSize: '0.7rem', fontWeight: 800, opacity: 0.75 }}>
+                  {ml('slide_num_label', `S${idx + 2}`, { num: idx + 2 })}
+                </span>
+                <span>PO # {po.po_number}</span>
+                <span style={{
+                  fontSize: '0.72rem', padding: '1px 6px', borderRadius: '999px',
+                  background: isActive ? '#c7d2fe' : '#e2e8f0',
+                }}>
+                  {po.photo_count || 0}
+                </span>
+                {isActive && (
+                  <div style={{ display: 'inline-flex', gap: '2px', marginLeft: '2px' }} onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() => setPoModal({ mode: 'edit', poId: po.id, value: po.po_number })}
+                      style={{ border: 'none', background: 'transparent', color: '#4338ca', cursor: 'pointer', padding: '2px' }}
+                      title={ml('edit_po_title', 'Edit PO number')}
+                    >
+                      <Edit3 size={13} />
+                    </button>
+                    {pos.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePo(po)}
+                        style={{ border: 'none', background: 'transparent', color: '#dc2626', cursor: 'pointer', padding: '2px' }}
+                        title="Delete PO"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* ══════════════════════════════════════════════════════════════════════════
+          MOBILE STEP-BY-STEP CAPTURE MODE
+      ══════════════════════════════════════════════════════════════════════════ */}
+      {viewMode === 'mobile' && activePo && activeCategory && (
+        <>
+          {/* 4-Step Canonical Sequence Tabs */}
+          <div style={{
+            display: 'flex', gap: '0.45rem', overflowX: 'auto', paddingBottom: '0.35rem',
+            marginBottom: '0.75rem', scrollbarWidth: 'none',
+          }}>
+            {categories.map((cat, idx) => {
+              const cnt = (activePoPhotosByCategory[cat.key] || []).length;
+              const isActive = idx === activeCatIdx;
+              return (
+                <button
+                  key={cat.key}
+                  type="button"
+                  onClick={() => setActiveCatIdx(idx)}
+                  style={{
+                    flexShrink: 0,
+                    padding: '0.58rem 0.85rem',
+                    borderRadius: '12px',
+                    border: isActive ? '2px solid #4f46e5' : '1px solid #e2e8f0',
+                    background: isActive ? '#eef2ff' : (cnt > 0 ? '#f0fdf4' : '#ffffff'),
+                    color: isActive ? '#3730a3' : (cnt > 0 ? '#15803d' : '#475569'),
+                    fontWeight: 700,
+                    fontSize: '0.82rem',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.38rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {cnt > 0 && <CheckCircle2 size={14} color="#16a34a" />}
+                  <span>{trCategory(cat, 'short_title', isMobileMode)}</span>
+                  <span style={{
+                    fontSize: '0.72rem', padding: '1px 6px', borderRadius: '999px',
+                    background: cnt > 0 ? '#bbf7d0' : '#f1f5f9',
+                    color: cnt > 0 ? '#15803d' : '#475569',
+                  }}>
+                    {cnt}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Step Instruction */}
+          <div style={{
+            background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px',
+            padding: '0.75rem 0.9rem', marginBottom: '0.85rem', fontSize: '0.83rem', color: '#1e40af', fontWeight: 600,
+          }}>
+            <strong>PO # {activePo.po_number}</strong> — {trCategory(activeCategory, 'instruction', isMobileMode)}
+          </div>
+
+          {/* Capture Action Buttons */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem', marginBottom: '0.95rem' }}>
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => triggerCamera(activePo.id, activeCategory.key)}
+              style={{
+                padding: '0.85rem 0.75rem', borderRadius: '14px', border: 'none',
+                background: '#4f46e5', color: '#ffffff', fontWeight: 800, fontSize: '0.88rem',
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.45rem',
+                cursor: uploading ? 'wait' : 'pointer', boxShadow: '0 4px 12px rgba(79,70,229,0.28)',
+              }}
+            >
+              <Camera size={19} /> {ml('take_photo', 'Take Photo')}
+            </button>
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => triggerGallery(activePo.id, activeCategory.key)}
+              style={{
+                padding: '0.85rem 0.75rem', borderRadius: '14px', border: '1.5px solid #c7d2fe',
+                background: '#eef2ff', color: '#3730a3', fontWeight: 800, fontSize: '0.85rem',
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem',
+                cursor: uploading ? 'wait' : 'pointer',
+              }}
+            >
+              <ImageIcon size={18} /> {ml('pick_gallery', 'Gallery (Multi)')}
+            </button>
+          </div>
+
+          {uploading && (
+            <div style={{
+              background: '#eef2ff', color: '#3730a3', padding: '0.6rem 0.9rem', borderRadius: '10px',
+              textAlign: 'center', fontWeight: 700, fontSize: '0.84rem', marginBottom: '0.75rem',
+            }}>
+              {ml('saving_photo', 'Uploading photo(s)...')}
+            </div>
+          )}
+
+          {/* Uploaded Photos Grid */}
+          {activeStepPhotos.length === 0 ? (
+            <div style={{
+              background: '#ffffff', border: '1.5px dashed #cbd5e1', borderRadius: '16px',
+              padding: '2.2rem 1rem', textAlign: 'center', color: '#64748b',
+            }}>
+              <Camera size={32} color="#94a3b8" style={{ marginBottom: '0.4rem' }} />
+              <div style={{ fontWeight: 700, color: '#334155', fontSize: '0.9rem' }}>
+                {ml('no_photos_step', 'No photos in this step yet.')}
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.7rem' }}>
+              {activeStepPhotos.map((photo, idx) => (
+                <div
+                  key={photo.id}
+                  style={{
+                    background: '#ffffff', border: '1.5px solid #c7d2fe', borderRadius: '14px',
+                    overflow: 'hidden', display: 'flex', flexDirection: 'column',
+                  }}
+                >
+                  <div style={{ position: 'relative', aspectRatio: '4 / 3', background: '#0f172a' }}>
+                    <img
+                      src={photo.image}
+                      alt={`${activeCategory.title} #${idx + 1}`}
+                      onClick={() => setLightboxPhoto(photo)}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover', cursor: 'pointer' }}
+                    />
+                    <span style={{
+                      position: 'absolute', top: '6px', left: '6px',
+                      background: 'rgba(15,23,42,0.78)', color: '#fff',
+                      fontSize: '0.72rem', fontWeight: 800, padding: '2px 7px', borderRadius: '999px',
+                    }}>
+                      #{idx + 1}
+                    </span>
+                  </div>
+                  <div style={{
+                    padding: '0.4rem 0.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px',
+                  }}>
+                    <div style={{ display: 'flex', gap: '3px' }}>
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => handleMovePhoto(photo.id, { direction: 'left' })}
+                        style={{
+                          padding: '4px 6px', borderRadius: '7px', border: '1px solid #cbd5e1',
+                          background: idx === 0 ? '#f1f5f9' : '#fff', color: idx === 0 ? '#94a3b8' : '#334155',
+                          cursor: idx === 0 ? 'default' : 'pointer',
+                        }}
+                      >
+                        <ChevronLeft size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === activeStepPhotos.length - 1}
+                        onClick={() => handleMovePhoto(photo.id, { direction: 'right' })}
+                        style={{
+                          padding: '4px 6px', borderRadius: '7px', border: '1px solid #cbd5e1',
+                          background: idx === activeStepPhotos.length - 1 ? '#f1f5f9' : '#fff',
+                          color: idx === activeStepPhotos.length - 1 ? '#94a3b8' : '#334155',
+                          cursor: idx === activeStepPhotos.length - 1 ? 'default' : 'pointer',
+                        }}
+                      >
+                        <ChevronRight size={13} />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeletePhoto(photo)}
+                      style={{
+                        padding: '4px 7px', borderRadius: '7px', border: '1px solid #fecaca',
+                        background: '#fef2f2', color: '#dc2626', cursor: 'pointer',
+                      }}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Step Navigation */}
+          <div style={{ display: 'flex', gap: '0.65rem', marginTop: '1rem' }}>
+            {activeCatIdx > 0 && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setActiveCatIdx((i) => i - 1)}
+                style={{ flex: 1, padding: '0.75rem', borderRadius: '12px', fontWeight: 700 }}
+              >
+                {ml('prev_step', '← Previous Step')}
+              </button>
+            )}
+            {activeCatIdx < categories.length - 1 ? (
+              <button
+                type="button"
+                onClick={() => setActiveCatIdx((i) => i + 1)}
+                style={{
+                  flex: 1, padding: '0.75rem', borderRadius: '12px', border: '1px solid #4f46e5',
+                  background: '#eef2ff', color: '#3730a3', fontWeight: 800, cursor: 'pointer',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px',
+                }}
+              >
+                {ml('next_step', 'Next Step')} <ChevronRight size={17} />
+              </button>
+            ) : activePoIdx < pos.length - 1 ? (
+              <button
+                type="button"
+                onClick={() => { setActivePoIdx((i) => i + 1); setActiveCatIdx(0); }}
+                style={{
+                  flex: 1, padding: '0.75rem', borderRadius: '12px', border: '1px solid #16a34a',
+                  background: '#f0fdf4', color: '#15803d', fontWeight: 800, cursor: 'pointer',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px',
+                }}
+              >
+                {ml('next_po_slide', 'Next PO Slide →')}
+              </button>
+            ) : null}
+          </div>
+
+          {/* Sticky Bottom Submit Bar */}
+          <div style={{
+            position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 900,
+            background: '#ffffff', borderTop: '1px solid #e2e8f0',
+            padding: '0.75rem 1rem', boxShadow: '0 -6px 20px rgba(15,23,42,0.08)',
+          }}>
+            <div style={{ maxWidth: '560px', margin: '0 auto', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#0f172a' }}>
+                  {ml('total_photos_bar', `${totalPhotos} photo(s) • ${pos.length} PO slide(s)`, { photos: totalPhotos, pos: pos.length })}
+                </div>
+                <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                  {sheet.status === 'draft'
+                    ? ml('saved_auto_erp', 'Saved automatically to ERP')
+                    : ml('submitted_to_office', 'Submitted to office ERP')}
+                </div>
+              </div>
+              {sheet.status === 'draft' ? (
+                <button
+                  type="button"
+                  onClick={handleSubmitSheet}
+                  disabled={submitting || totalPhotos === 0}
+                  style={{
+                    padding: '0.8rem 1.15rem', borderRadius: '12px', border: 'none',
+                    background: totalPhotos === 0 ? '#cbd5e1' : '#16a34a',
+                    color: '#ffffff', fontWeight: 800, fontSize: '0.9rem',
+                    cursor: totalPhotos === 0 ? 'not-allowed' : 'pointer',
+                    display: 'flex', alignItems: 'center', gap: '0.4rem',
+                  }}
+                >
+                  <Send size={16} /> {submitting ? ml('submitting', 'Submitting...') : ml('done_and_submit', 'Done & Submit')}
+                </button>
+              ) : (
+                <span style={{
+                  padding: '0.6rem 0.9rem', borderRadius: '10px', background: '#dcfce7', color: '#15803d',
+                  fontWeight: 800, fontSize: '0.84rem', display: 'inline-flex', alignItems: 'center', gap: '4px',
+                }}>
+                  <CheckCircle2 size={16} /> {ml('submitted_badge', 'Submitted')}
+                </span>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* ══════════════════════════════════════════════════════════════════════════
+          OFFICE DESKTOP LIVE PPT SLIDE PREVIEW & ARRANGE MODE
+      ══════════════════════════════════════════════════════════════════════════ */}
+      {viewMode === 'preview' && activePo && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+          {/* Side-by-side Live Miniature Cover + Active PO Slide Preview */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '1rem' }}>
+            {/* Slide 1 Cover Preview */}
+            <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '14px', padding: '0.9rem' }}>
+              <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#475569', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <Presentation size={14} color="#4f46e5" /> SLIDE 1 PREVIEW — COVER (Exact Export Design)
+              </div>
+              <div style={{
+                position: 'relative', width: '100%', aspectRatio: '16 / 9',
+                background: '#ffffff', border: '1px solid #e2e8f0', boxShadow: '0 4px 16px rgba(15,23,42,0.06)',
+                display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                padding: '8% 10%', textAlign: 'center', color: '#000000', fontFamily: 'Calibri, "Segoe UI", sans-serif',
+              }}>
+                <div style={{ fontSize: 'clamp(1rem, 2.3vw, 1.85rem)', lineHeight: 1.18 }}>
+                  Buyer – {sheet.buyer_name || 'Buyer'}
+                </div>
+                <div style={{ fontSize: 'clamp(1rem, 2.3vw, 1.85rem)', lineHeight: 1.25, marginTop: '0.2rem' }}>
+                  {formatPoLine(sheet.po_numbers)}
+                </div>
+                <div style={{ fontSize: 'clamp(1rem, 2.3vw, 1.85rem)', lineHeight: 1.2, marginTop: '1.35rem' }}>
+                  Brand PPT
+                </div>
+              </div>
+            </div>
+
+            {/* Active PO Collage Slide Preview */}
+            <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '14px', padding: '0.9rem' }}>
+              <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#475569', marginBottom: '0.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>SLIDE {activePoIdx + 2} PREVIEW — PO # {activePo.po_number} ({activePo.photo_count || 0} photos)</span>
+              </div>
+              <div style={{
+                position: 'relative', width: '100%', aspectRatio: '16 / 9',
+                background: '#ffffff', border: '1px solid #e2e8f0', boxShadow: '0 4px 16px rgba(15,23,42,0.06)',
+                overflow: 'hidden',
+              }}>
+                {(activePo.photos || []).length === 0 ? (
+                  <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8', fontSize: '0.9rem' }}>
+                    Upload photos below to preview PO # {activePo.po_number} slide
+                  </div>
+                ) : (
+                  computeSlideRows(activePo.photos || [], aspectMap).flat().map((item) => (
+                    <img
+                      key={item.photo.id}
+                      src={item.photo.image}
+                      alt=""
+                      onClick={() => setLightboxPhoto(item.photo)}
+                      style={{
+                        position: 'absolute',
+                        left: `${item.left * 100}%`,
+                        top: `${item.top * 100}%`,
+                        width: `${item.width * 100}%`,
+                        height: `${item.height * 100}%`,
+                        objectFit: 'contain',
+                        cursor: 'pointer',
+                      }}
+                    />
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* 4 Ordered Category Buckets */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            {categories.map((cat) => {
+              const photos = activePoPhotosByCategory[cat.key] || [];
+              return (
+                <div
+                  key={cat.key}
+                  style={{
+                    background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '14px', overflow: 'hidden',
+                  }}
+                >
+                  <div style={{
+                    background: '#eef2ff', borderBottom: '1px solid #c7d2fe', padding: '0.75rem 1rem',
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem',
+                  }}>
+                    <div>
+                      <div style={{ fontWeight: 800, color: '#1e1b4b', fontSize: '0.96rem' }}>
+                        {cat.short_title} — {cat.title} ({photos.length})
+                      </div>
+                      <div style={{ fontSize: '0.77rem', color: '#475569' }}>{cat.instruction}</div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.45rem' }}>
+                      <button
+                        type="button"
+                        disabled={uploading}
+                        onClick={() => triggerGallery(activePo.id, cat.key)}
+                        style={{
+                          padding: '0.42rem 0.85rem', borderRadius: '8px', border: 'none',
+                          background: '#4f46e5', color: '#ffffff', fontWeight: 700, fontSize: '0.8rem',
+                          display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: uploading ? 'wait' : 'pointer',
+                        }}
+                      >
+                        <Plus size={14} /> Add Photos
+                      </button>
+                    </div>
+                  </div>
+
+                  {photos.length === 0 ? (
+                    <div style={{ padding: '1.5rem', textAlign: 'center', color: '#94a3b8', fontSize: '0.85rem' }}>
+                      No photos in "{cat.title}" for PO # {activePo.po_number}.
+                    </div>
+                  ) : (
+                    <div style={{
+                      padding: '1rem', display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))', gap: '0.85rem',
+                    }}>
+                      {photos.map((photo, idx) => (
+                        <div
+                          key={photo.id}
+                          style={{
+                            border: '1px solid #e2e8f0', borderRadius: '12px', overflow: 'hidden',
+                            background: '#ffffff', display: 'flex', flexDirection: 'column',
+                          }}
+                        >
+                          <div style={{ position: 'relative', aspectRatio: '4 / 3', background: '#f8fafc' }}>
+                            <img
+                              src={photo.image}
+                              alt=""
+                              onClick={() => setLightboxPhoto(photo)}
+                              style={{ width: '100%', height: '100%', objectFit: 'contain', cursor: 'pointer' }}
+                            />
+                            <span style={{
+                              position: 'absolute', top: '6px', left: '6px',
+                              background: 'rgba(15,23,42,0.78)', color: '#fff',
+                              fontSize: '0.7rem', fontWeight: 800, padding: '2px 7px', borderRadius: '999px',
+                            }}>
+                              #{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setLightboxPhoto(photo)}
+                              style={{
+                                position: 'absolute', top: '6px', right: '6px',
+                                background: 'rgba(255,255,255,0.9)', border: 'none', borderRadius: '6px',
+                                padding: '3px', cursor: 'pointer', display: 'flex',
+                              }}
+                              title="Zoom"
+                            >
+                              <ZoomIn size={13} color="#334155" />
+                            </button>
+                          </div>
+
+                          <div style={{ padding: '0.45rem', display: 'flex', flexDirection: 'column', gap: '0.35rem', borderTop: '1px solid #f1f5f9' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px' }}>
+                              <div style={{ display: 'flex', gap: '3px' }}>
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => handleMovePhoto(photo.id, { direction: 'left' })}
+                                  style={{
+                                    padding: '3px 6px', borderRadius: '6px', border: '1px solid #cbd5e1',
+                                    background: idx === 0 ? '#f1f5f9' : '#fff', cursor: idx === 0 ? 'default' : 'pointer',
+                                  }}
+                                  title="Move earlier"
+                                >
+                                  <ChevronLeft size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === photos.length - 1}
+                                  onClick={() => handleMovePhoto(photo.id, { direction: 'right' })}
+                                  style={{
+                                    padding: '3px 6px', borderRadius: '6px', border: '1px solid #cbd5e1',
+                                    background: idx === photos.length - 1 ? '#f1f5f9' : '#fff',
+                                    cursor: idx === photos.length - 1 ? 'default' : 'pointer',
+                                  }}
+                                  title="Move later"
+                                >
+                                  <ChevronRight size={13} />
+                                </button>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePhoto(photo)}
+                                style={{
+                                  padding: '3px 6px', borderRadius: '6px', border: '1px solid #fecaca',
+                                  background: '#fef2f2', color: '#dc2626', cursor: 'pointer',
+                                }}
+                                title="Delete photo"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+
+                            <select
+                              value={photo.category}
+                              onChange={(e) => handleMovePhoto(photo.id, { target_category: e.target.value })}
+                              style={{
+                                width: '100%', padding: '3px 5px', borderRadius: '6px',
+                                border: '1px solid #cbd5e1', fontSize: '0.72rem', color: '#334155', background: '#f8fafc',
+                              }}
+                              title="Move to another sequence step"
+                            >
+                              {categories.map((opt) => (
+                                <option key={opt.key} value={opt.key}>
+                                  {opt.short_title}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ── Pending Camera Capture Review Overlay (Click -> Reject / Confirm) ── */}
+      {pendingCapture && createPortal(
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 1000000, background: '#0f172a',
+          display: 'flex', flexDirection: 'column',
+        }}>
+          <div style={{
+            padding: '0.85rem 1rem', color: '#fff', display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+            background: 'rgba(15,23,42,0.9)',
+          }}>
+            <span style={{ fontWeight: 800, fontSize: '1rem' }}>{ml('review_photo', 'Review Photo')}</span>
+            <button type="button" onClick={handleCancelCapture} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}>
+              <X size={24} />
+            </button>
+          </div>
+          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', overflow: 'hidden' }}>
+            <img src={pendingCapture.previewUrl} alt="Preview" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: '10px' }} />
+          </div>
+          <div style={{ padding: '1rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', background: 'rgba(15,23,42,0.95)' }}>
+            <button
+              type="button"
+              onClick={handleRejectCapture}
+              disabled={uploading}
+              style={{
+                padding: '0.9rem', borderRadius: '12px', border: 'none',
+                background: '#dc2626', color: '#fff', fontWeight: 800, fontSize: '0.95rem',
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', cursor: 'pointer',
+              }}
+            >
+              <X size={19} /> {ml('delete_retake', 'Retake')}
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmCapture}
+              disabled={uploading}
+              style={{
+                padding: '0.9rem', borderRadius: '12px', border: 'none',
+                background: '#16a34a', color: '#fff', fontWeight: 800, fontSize: '0.95rem',
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', cursor: 'pointer',
+              }}
+            >
+              <Check size={19} /> {uploading ? ml('saving_photo', 'Saving...') : ml('save_photo', 'Save Photo')}
+            </button>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* ── Lightbox Modal ── */}
+      {lightboxPhoto && createPortal(
+        <div
+          onClick={() => setLightboxPhoto(null)}
+          style={{
+            position: 'fixed', inset: 0, zIndex: 1000001, background: 'rgba(15,23,42,0.92)',
+            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '1rem',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxPhoto(null)}
+            style={{
+              position: 'fixed', top: '16px', right: '16px', width: '40px', height: '40px',
+              borderRadius: '50%', border: 'none', background: '#ffffff', color: '#0f172a',
+              display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+            }}
+          >
+            <X size={22} />
+          </button>
+          <img
+            src={lightboxPhoto.image}
+            alt=""
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: '94vw', maxHeight: '84vh', objectFit: 'contain', borderRadius: '10px' }}
+          />
+          <div style={{ color: '#e2e8f0', fontSize: '0.85rem', marginTop: '0.6rem', fontWeight: 600 }}>
+            {lightboxPhoto.category_display} {lightboxPhoto.uploaded_by_name ? `• ${lightboxPhoto.uploaded_by_name}` : ''}
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* ── Add / Edit PO Modal ── */}
+      {poModal && createPortal(
+        <div
+          className="modal-overlay"
+          style={{ zIndex: 999999, position: 'fixed', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}
+          onClick={() => setPoModal(null)}
+        >
+          <div className="modal-content" style={{ maxWidth: '380px', width: '100%', borderRadius: '16px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header" style={{ padding: '0.8rem 1rem' }}>
+              <h2 style={{ margin: 0, fontSize: '1rem' }}>
+                {poModal.mode === 'add' ? ml('add_po_title', 'Add New PO (New Slide)') : ml('edit_po_title', 'Edit PO Number')}
+              </h2>
+              <button type="button" className="modal-close" onClick={() => setPoModal(null)}><X size={18} /></button>
+            </div>
+            <form onSubmit={handleSavePoModal} style={{ padding: '0.9rem 1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>
+                  {ml('po_input_prompt', 'PO Number *')}
+                </label>
+                <input
+                  type="text"
+                  value={poModal.value}
+                  onChange={(e) => setPoModal((p) => ({ ...p, value: e.target.value }))}
+                  placeholder="e.g. 790669"
+                  autoFocus
+                  required
+                  style={{
+                    width: '100%', height: '42px', padding: '0 0.75rem', borderRadius: '10px',
+                    border: '1.5px solid #cbd5e1', fontSize: '16px', fontWeight: 700, boxSizing: 'border-box',
+                  }}
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                <button type="button" className="btn-secondary" onClick={() => setPoModal(null)}>{ml('cancel', 'Cancel')}</button>
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={savingPo}
+                  style={{ backgroundColor: '#4f46e5', borderColor: '#4f46e5', fontWeight: 700 }}
+                >
+                  {savingPo ? ml('saving', 'Saving...') : ml('save_changes', 'Save')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* ── Edit Metadata Modal ── */}
+      {showEditModal && createPortal(
+        <div
+          className="modal-overlay"
+          style={{ zIndex: 999999, position: 'fixed', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}
+          onClick={() => setShowEditModal(false)}
+        >
+          <div className="modal-content" style={{ maxWidth: '440px', width: '100%', borderRadius: '16px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header" style={{ padding: '0.8rem 1rem' }}>
+              <h2 style={{ margin: 0, fontSize: '1rem' }}>{ml('edit_sheet_title', 'Edit Sheet Details')}</h2>
+              <button type="button" className="modal-close" onClick={() => setShowEditModal(false)}><X size={18} /></button>
+            </div>
+            <form onSubmit={handleSaveMetadata} noValidate style={{ padding: '0.9rem 1rem', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+              {editErr && (
+                <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', padding: '0.45rem 0.7rem', borderRadius: '10px', fontSize: '0.8rem', fontWeight: 600 }}>
+                  {editErr}
+                </div>
+              )}
+              <div>
+                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, marginBottom: '3px' }}>{ml('buyer_label', 'Buyer *')}</label>
+                <CustomSelect
+                  value={editForm.buyer}
+                  onChange={(e) => setEditForm((p) => ({ ...p, buyer: e.target ? e.target.value : e }))}
+                >
+                  <option value="">{ml('select_buyer', 'Select Buyer')}</option>
+                  {buyers.map((b) => (
+                    <option key={b.id} value={b.id}>{b.code ? `${b.name} (${b.code})` : b.name}</option>
+                  ))}
+                </CustomSelect>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.55rem' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, marginBottom: '3px' }}>{ml('factory_unit_label', 'Factory Unit *')}</label>
+                  <CustomSelect
+                    value={editForm.production_unit}
+                    onChange={(e) => setEditForm((p) => ({ ...p, production_unit: e.target ? e.target.value : e }))}
+                  >
+                    <option value="">{ml('select_unit', 'Select Unit')}</option>
+                    {units.map((u) => (
+                      <option key={u.id} value={u.id}>{u.name} ({u.unit_code})</option>
+                    ))}
+                  </CustomSelect>
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, marginBottom: '3px' }}>{ml('date_label', 'Date *')}</label>
+                  <input
+                    type="date"
+                    value={editForm.sheet_date}
+                    onChange={(e) => setEditForm((p) => ({ ...p, sheet_date: e.target.value }))}
+                    style={{ width: '100%', height: '40px', padding: '0 0.55rem', borderRadius: '10px', border: '1.5px solid #cbd5e1', fontSize: '16px', boxSizing: 'border-box' }}
+                  />
+                </div>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, marginBottom: '3px' }}>{ml('remarks_opt_label', 'Remarks (Optional)')}</label>
+                <input
+                  type="text"
+                  value={editForm.remarks}
+                  onChange={(e) => setEditForm((p) => ({ ...p, remarks: e.target.value }))}
+                  style={{ width: '100%', height: '40px', padding: '0 0.65rem', borderRadius: '10px', border: '1.5px solid #cbd5e1', fontSize: '16px', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.2rem' }}>
+                <button type="button" className="btn-secondary" onClick={() => setShowEditModal(false)}>{ml('cancel', 'Cancel')}</button>
+                <button type="submit" className="btn-primary" disabled={savingMeta} style={{ backgroundColor: '#4f46e5', borderColor: '#4f46e5', fontWeight: 700 }}>
+                  {savingMeta ? ml('saving', 'Saving...') : ml('save_changes', 'Save Changes')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>,
+        document.body
+      )}
+    </div>
+  );
+}

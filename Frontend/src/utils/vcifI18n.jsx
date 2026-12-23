@@ -9,6 +9,8 @@ const HI_TEXT = {
   status_downloaded: 'डाउनलोड हो गया',
 
   // Dispatcher list page (ContainerSheets.jsx)
+  tab_vcif: 'VCIF कंटेनर',
+  tab_buyer_master: 'बायर मास्टर',
   vcif_badge: 'VCIF निरीक्षण',
   hero_title: 'कंटेनर लोडिंग फ़ोटो',
   start_new_sheet: 'शुरू करें',

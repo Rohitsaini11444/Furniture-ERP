@@ -50,6 +50,7 @@ from .models import (
     StoreMaterialIn, StoreDailyIssue,
     StoreMaterialReturn, StoreRequisition, StoreStockAdjustment,
     ContainerSheet, ContainerSheetPhoto,
+    BuyerMasterSheet, BuyerMasterSheetPO, BuyerMasterSheetPhoto,
 )
 
 
@@ -589,6 +590,43 @@ class ContainerSheetPhotoAdmin(BaseModelAdmin):
     list_select_related = ['sheet', 'uploaded_by']
     list_filter = ['section_key']
     search_fields = ['sheet__container_no', 'label', 'slot_key']
+
+
+class BuyerMasterSheetPOInline(admin.TabularInline):
+    model = BuyerMasterSheetPO
+    extra = 0
+    readonly_fields = ['created_at', 'updated_at']
+
+
+@admin.register(BuyerMasterSheet)
+class BuyerMasterSheetAdmin(BaseModelAdmin):
+    list_display = ['buyer', 'production_unit', 'sheet_date', 'status', 'download_count', 'created_by', 'created_at']
+    list_select_related = ['buyer', 'production_unit', 'created_by']
+    list_filter = ['status', 'production_unit', 'sheet_date']
+    search_fields = ['buyer__name', 'buyer__code', 'pos__po_number']
+    inlines = [BuyerMasterSheetPOInline]
+
+
+class BuyerMasterSheetPhotoInline(admin.TabularInline):
+    model = BuyerMasterSheetPhoto
+    extra = 0
+    readonly_fields = ['captured_at', 'updated_at']
+
+
+@admin.register(BuyerMasterSheetPO)
+class BuyerMasterSheetPOAdmin(BaseModelAdmin):
+    list_display = ['sheet', 'po_number', 'sequence_order', 'created_at']
+    list_select_related = ['sheet', 'sheet__buyer']
+    search_fields = ['po_number', 'sheet__buyer__name']
+    inlines = [BuyerMasterSheetPhotoInline]
+
+
+@admin.register(BuyerMasterSheetPhoto)
+class BuyerMasterSheetPhotoAdmin(BaseModelAdmin):
+    list_display = ['po', 'category', 'sequence_order', 'uploaded_by', 'captured_at']
+    list_select_related = ['po', 'po__sheet', 'uploaded_by']
+    list_filter = ['category']
+    search_fields = ['po__po_number', 'po__sheet__buyer__name']
 
 
 # ──────────────────────────────────── Global Audit Log Admin Registration ────────────────────────────────────

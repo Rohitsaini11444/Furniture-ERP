@@ -30,7 +30,7 @@ from .views import (
     StoreTallyBillsPreviewView, StoreTallyExportXMLView,
     StoreTallyMappingStatusView, StoreTallyMasterTemplateView, StoreTallyMasterImportView,
     DatabaseRelationshipsPDFView, AuditLogViewSet, HealthCheckView,
-    ContainerSheetViewSet,
+    ContainerSheetViewSet, BuyerMasterSheetViewSet,
 )
 
 router = DefaultRouter()
@@ -84,6 +84,9 @@ router.register(r'notifications', NotificationViewSet, basename='notification')
 
 # VCIF Container Inspection Sheets
 router.register(r'container-sheets', ContainerSheetViewSet, basename='container-sheet')
+
+# Buyer Master Sheets (Brand PPT)
+router.register(r'buyer-master-sheets', BuyerMasterSheetViewSet, basename='buyer-master-sheet')
 
 urlpatterns = [
     # Health / Keep-Alive Ping

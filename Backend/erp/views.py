@@ -62,11 +62,18 @@ from .models import (
     SupplierPOItemDefectImage, SupplierTaxInvoice, SupplierTaxInvoiceItem,
     UnitWorkReallocation, User, UserSession, AuditLog, AuditAction,
     ContainerSheet, ContainerSheetPhoto, ContainerSheetStatus,
+    BuyerMasterSheet, BuyerMasterSheetPO, BuyerMasterSheetPhoto,
+    BuyerMasterSheetStatus, BuyerMasterSheetCategory,
 )
 from .vcif_constants import (
     VCIF_SECTIONS, VCIF_SLOT_MAP, VCIF_REQUIRED_SLOTS_COUNT, VCIF_DEFAULT_CARRIER,
 )
 from .vcif_exporter import generate_vcif_excel_bytes
+from .buyer_master_sheet_constants import (
+    BUYER_MASTER_SHEET_CATEGORIES, BUYER_MASTER_SHEET_CATEGORY_MAP,
+    BUYER_MASTER_SHEET_CATEGORY_ORDER,
+)
+from .buyer_master_sheet_exporter import generate_buyer_master_sheet_pptx_bytes
 from .pagination import OptionalPagination
 from .permissions import (
     IsAdmin, IsAdminOrSandingSupervisor, IsAdminOrSupervisor,
@@ -92,7 +99,6 @@ from .tally_sync import (
     validate_bills_for_tally,
 )
 from .presentation_generator import (
-    find_image_path, generate_brand_pptx_presentation,
     generate_pptx_presentation, generate_vendor_inspection_pptx
 )
 from .store_billing import (
@@ -124,6 +130,8 @@ from .serializers import (
     UnitWorkReallocationSerializer, UserMinimalSerializer, UserSerializer,
     UserSessionSerializer, AuditLogSerializer, parse_and_validate_qty,
     ContainerSheetListSerializer, ContainerSheetSerializer, ContainerSheetPhotoSerializer,
+    BuyerMasterSheetListSerializer, BuyerMasterSheetSerializer,
+    BuyerMasterSheetPOSerializer, BuyerMasterSheetPhotoSerializer,
 )
 
 
@@ -4199,93 +4207,6 @@ class GeneratePresentationView(APIView):
             response['Content-Disposition'] = f'attachment; filename="Vendor_Internal_Inspection_Report_{po_str}.pptx"'
             return response
 
-        elif presentation_type == 'brand':
-
-            buyer_name = request.data.get('buyer_name', '')
-            buyer_id = request.data.get('buyer_id')
-            if not buyer_name and buyer_id:
-                try:
-                    b = Buyer.objects.get(id=buyer_id)
-                    buyer_name = b.name
-                except Exception:
-                    pass
-
-            buyer_po_numbers = request.data.get('buyer_po_numbers', '')
-            title = request.data.get('title', 'BRAND PRESENTATION')
-
-            slides = []
-            slides_meta_raw = request.data.get('slides_meta', '[]')
-            if isinstance(slides_meta_raw, str):
-                try:
-                    slides_meta = json.loads(slides_meta_raw)
-                except Exception:
-                    slides_meta = []
-            elif isinstance(slides_meta_raw, list):
-                slides_meta = slides_meta_raw
-            else:
-                slides_meta = []
-
-            for idx, s_meta in enumerate(slides_meta):
-                s_title = s_meta.get('title', f'Product #{idx+1}')
-                s_images = []
-
-                # 1. Gather files from request.FILES
-                image_keys = s_meta.get('image_keys', [])
-                for key in image_keys:
-                    if key in request.FILES:
-                        s_images.append(request.FILES[key])
-
-                # 2. Check ERP item if associated
-                sample_id = s_meta.get('sample_id')
-                buyer_master_id = s_meta.get('buyer_master_id')
-
-                item_obj = None
-                if sample_id:
-                    item_obj = Sample.objects.filter(id=sample_id).first()
-                elif buyer_master_id:
-                    item_obj = BuyerMaster.objects.filter(id=buyer_master_id).first()
-
-                if item_obj:
-                    # Gather existing images
-                    main_img_path = find_image_path(item_obj)
-                    if main_img_path and main_img_path not in s_images:
-                        s_images.insert(0, main_img_path)
-
-                    target_sample = item_obj if isinstance(item_obj, Sample) else getattr(item_obj, 'sample', None)
-                    if target_sample and hasattr(target_sample, 'images'):
-                        for simg in target_sample.images.all():
-                            if simg.image and hasattr(simg.image, 'path') and os.path.exists(simg.image.path):
-                                if simg.image.path not in s_images:
-                                    s_images.append(simg.image.path)
-
-                    if hasattr(item_obj, 'finishing_images'):
-                        for fimg in item_obj.finishing_images.all():
-                            if fimg.image and hasattr(fimg.image, 'path') and os.path.exists(fimg.image.path):
-                                if fimg.image.path not in s_images:
-                                    s_images.append(fimg.image.path)
-
-                if s_images:
-                    slides.append({
-                        'title': s_title,
-                        'images': s_images
-                    })
-
-            if not slides:
-                return Response({'error': 'Please add at least one product slide with images for Brand PPT.'}, status=status.HTTP_400_BAD_REQUEST)
-
-            pptx_bytes = generate_brand_pptx_presentation(
-                buyer_name=buyer_name,
-                buyer_po_numbers=buyer_po_numbers,
-                title=title,
-                company_name="PINKCITY ENTERPRISES",
-                slides_data=slides
-            )
-
-            safe_name = (buyer_name or 'Brand').replace(' ', '_')
-            response = HttpResponse(pptx_bytes, content_type='application/vnd.openxmlformats-officedocument.presentationml.presentation')
-            response['Content-Disposition'] = f'attachment; filename="Brand_Presentation_{safe_name}.pptx"'
-            return response
-
         # Default / Buyer Sample Presentation
         buyer_id = request.data.get('buyer_id')
         sample_ids = request.data.get('sample_ids', [])
@@ -7509,6 +7430,7 @@ class StoreDailyIssueViewSet(viewsets.ModelViewSet):
     queryset = StoreDailyIssue.objects.all()
     serializer_class = StoreDailyIssueSerializer
     permission_classes = [IsAuthenticated]
+    ordering = ['-issue_date', '-created_at']
 
     def get_permissions(self):
         if self.action == 'destroy':
@@ -10858,6 +10780,447 @@ class ContainerSheetViewSet(viewsets.ModelViewSet):
         response = HttpResponse(
             xlsx_bytes,
             content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        response['Access-Control-Expose-Headers'] = 'Content-Disposition'
+        return response
+
+
+# ─────────────────────────────── Buyer Master Sheet (Brand PPT) ViewSet ──────────────────────────────────
+
+class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
+    """
+    CRUD + manual PO slide management + ordered multi-photo mobile capture +
+    exact-design Brand PPT (.pptx) export.
+    Accessible to Dispatchers (mobile capture) and Office staff (Admin, Supervisor, Merchant).
+    """
+    permission_classes = [IsAuthenticated, IsContainerSheetUser]
+    ordering = ['-created_at']
+
+    def get_permissions(self):
+        if self.action in ('export_pptx',):
+            return [IsAuthenticated(), IsContainerSheetOffice()]
+        return [IsAuthenticated(), IsContainerSheetUser()]
+
+    def get_serializer_class(self):
+        if self.action == 'list':
+            return BuyerMasterSheetListSerializer
+        return BuyerMasterSheetSerializer
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = (
+            BuyerMasterSheet.objects
+            .select_related('buyer', 'production_unit', 'created_by', 'submitted_by', 'last_downloaded_by')
+            .prefetch_related('pos', 'pos__photos', 'pos__photos__uploaded_by')
+            .order_by('-created_at')
+        )
+
+        # Dispatchers only see their factory unit's sheets or sheets they created
+        if user.role == 'dispatcher':
+            if user.production_unit_id:
+                qs = qs.filter(Q(production_unit_id=user.production_unit_id) | Q(created_by=user))
+            else:
+                qs = qs.filter(created_by=user)
+
+        status_param = self.request.query_params.get('status')
+        if status_param:
+            qs = qs.filter(status=status_param)
+
+        unit_param = self.request.query_params.get('production_unit')
+        if unit_param:
+            qs = qs.filter(production_unit_id=unit_param)
+
+        buyer_param = self.request.query_params.get('buyer')
+        if buyer_param:
+            qs = qs.filter(buyer_id=buyer_param)
+
+        date_from = self.request.query_params.get('date_from')
+        if date_from:
+            qs = qs.filter(sheet_date__gte=date_from)
+
+        date_to = self.request.query_params.get('date_to')
+        if date_to:
+            qs = qs.filter(sheet_date__lte=date_to)
+
+        search = (self.request.query_params.get('search') or '').strip()
+        if search:
+            qs = qs.filter(
+                Q(buyer__name__icontains=search) |
+                Q(buyer__code__icontains=search) |
+                Q(pos__po_number__icontains=search) |
+                Q(production_unit__name__icontains=search) |
+                Q(created_by__first_name__icontains=search) |
+                Q(created_by__username__icontains=search)
+            ).distinct()
+
+        return qs
+
+    def _serialize_sheet(self, sheet, request):
+        sheet = (
+            BuyerMasterSheet.objects
+            .select_related('buyer', 'production_unit', 'created_by', 'submitted_by', 'last_downloaded_by')
+            .prefetch_related('pos', 'pos__photos', 'pos__photos__uploaded_by')
+            .get(pk=sheet.pk)
+        )
+        return BuyerMasterSheetSerializer(sheet, context={'request': request}).data
+
+    def perform_create(self, serializer):
+        user = self.request.user
+        unit = serializer.validated_data.get('production_unit') or user.production_unit
+
+        raw_pos = self.request.data.get('po_numbers')
+        po_list = []
+        if isinstance(raw_pos, str):
+            try:
+                parsed = json.loads(raw_pos)
+                if isinstance(parsed, list):
+                    po_list = parsed
+                else:
+                    po_list = [p.strip() for p in raw_pos.split(',')]
+            except Exception:
+                po_list = [p.strip() for p in raw_pos.split(',')]
+        elif isinstance(raw_pos, list):
+            po_list = raw_pos
+
+        cleaned_pos = []
+        seen = set()
+        for p in po_list:
+            text = str(p).strip()
+            if text and text.lower() not in seen:
+                seen.add(text.lower())
+                cleaned_pos.append(text)
+
+        if not cleaned_pos:
+            single_po = str(self.request.data.get('po_number') or '').strip()
+            if single_po:
+                cleaned_pos.append(single_po)
+
+        with transaction.atomic():
+            sheet = serializer.save(production_unit=unit, created_by=user)
+            for idx, po_no in enumerate(cleaned_pos, start=1):
+                BuyerMasterSheetPO.objects.create(
+                    sheet=sheet,
+                    po_number=po_no,
+                    sequence_order=idx,
+                )
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        # Require at least one static PO number at creation
+        raw_pos = request.data.get('po_numbers')
+        has_po = False
+        if isinstance(raw_pos, list):
+            has_po = any(str(p).strip() for p in raw_pos)
+        elif isinstance(raw_pos, str) and raw_pos.strip():
+            try:
+                parsed = json.loads(raw_pos)
+                if isinstance(parsed, list):
+                    has_po = any(str(p).strip() for p in parsed)
+                else:
+                    has_po = bool(str(parsed).strip())
+            except Exception:
+                has_po = any(p.strip() for p in raw_pos.split(','))
+        if not has_po and str(request.data.get('po_number') or '').strip():
+            has_po = True
+        if not has_po:
+            return Response(
+                {'po_numbers': ['Please enter at least one PO number.']},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        self.perform_create(serializer)
+        data = self._serialize_sheet(serializer.instance, request)
+        return Response(data, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if request.user.role == 'dispatcher':
+            if instance.status != BuyerMasterSheetStatus.DRAFT or instance.created_by_id != request.user.id:
+                return Response(
+                    {'detail': 'Dispatchers can only delete their own in-progress draft sheets.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+        elif request.user.role not in ('admin', 'supervisor', 'merchant') and not request.user.is_superuser:
+            return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+
+        images = [p.image for po in instance.pos.all() for p in po.photos.all()]
+        response = super().destroy(request, *args, **kwargs)
+        for img in images:
+            _safe_delete_image_file(img)
+        return response
+
+    @action(detail=False, methods=['get'], url_path='categories')
+    def categories(self, request):
+        return Response({'categories': BUYER_MASTER_SHEET_CATEGORIES})
+
+    @action(detail=True, methods=['post'], url_path='add-po')
+    def add_po(self, request, pk=None):
+        sheet = self.get_object()
+        po_number = str(request.data.get('po_number') or '').strip()
+        if not po_number:
+            return Response({'detail': 'PO number is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        max_order = sheet.pos.aggregate(m=Max('sequence_order'))['m'] or 0
+        po = BuyerMasterSheetPO.objects.create(
+            sheet=sheet,
+            po_number=po_number,
+            sequence_order=max_order + 1,
+        )
+        sheet.save(update_fields=['updated_at'])
+        return Response({
+            'po': BuyerMasterSheetPOSerializer(po, context={'request': request}).data,
+            'sheet': self._serialize_sheet(sheet, request),
+        }, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['patch', 'post'], url_path='update-po')
+    def update_po(self, request, pk=None):
+        sheet = self.get_object()
+        po_id = request.data.get('po_id')
+        po_number = str(request.data.get('po_number') or '').strip()
+        if not po_id or not po_number:
+            return Response({'detail': 'po_id and po_number are required.'}, status=status.HTTP_400_BAD_REQUEST)
+        po = BuyerMasterSheetPO.objects.filter(sheet=sheet, id=po_id).first()
+        if not po:
+            return Response({'detail': 'PO not found on this sheet.'}, status=status.HTTP_404_NOT_FOUND)
+        po.po_number = po_number
+        po.save(update_fields=['po_number', 'updated_at'])
+        sheet.save(update_fields=['updated_at'])
+        return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['delete', 'post'], url_path='delete-po')
+    def delete_po(self, request, pk=None):
+        sheet = self.get_object()
+        po_id = request.query_params.get('po_id') or request.data.get('po_id')
+        if not po_id:
+            return Response({'detail': 'po_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        po = BuyerMasterSheetPO.objects.filter(sheet=sheet, id=po_id).first()
+        if not po:
+            return Response({'detail': 'PO not found on this sheet.'}, status=status.HTTP_404_NOT_FOUND)
+        if sheet.pos.count() <= 1:
+            return Response({'detail': 'A sheet must keep at least one PO.'}, status=status.HTTP_400_BAD_REQUEST)
+        images = [p.image for p in po.photos.all()]
+        po.delete()
+        for img in images:
+            _safe_delete_image_file(img)
+        sheet.save(update_fields=['updated_at'])
+        return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='upload-photo')
+    def upload_photo(self, request, pk=None):
+        sheet = self.get_object()
+        po_id = request.data.get('po_id')
+        category = (request.data.get('category') or '').strip()
+
+        if category not in BUYER_MASTER_SHEET_CATEGORY_MAP:
+            return Response(
+                {'detail': f"Invalid photo category '{category}'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        po = BuyerMasterSheetPO.objects.filter(sheet=sheet, id=po_id).first()
+        if not po:
+            return Response({'detail': 'PO not found on this sheet.'}, status=status.HTTP_404_NOT_FOUND)
+
+        files = request.FILES.getlist('images') or request.FILES.getlist('image')
+        if not files:
+            single = request.FILES.get('image')
+            if single:
+                files = [single]
+        if not files:
+            return Response({'detail': 'Please capture or select at least one image.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        notes = (request.data.get('notes') or '').strip()[:255]
+        created_photos = []
+
+        try:
+            with transaction.atomic():
+                max_seq = (
+                    BuyerMasterSheetPhoto.objects
+                    .filter(po=po, category=category)
+                    .aggregate(m=Max('sequence_order'))['m'] or 0
+                )
+                for idx, uploaded in enumerate(files, start=1):
+                    compressed = _compress_uploaded_inspection_image(uploaded)
+                    photo = BuyerMasterSheetPhoto.objects.create(
+                        po=po,
+                        category=category,
+                        sequence_order=max_seq + idx,
+                        image=compressed,
+                        notes=notes,
+                        uploaded_by=request.user,
+                    )
+                    created_photos.append(photo)
+                sheet.save(update_fields=['updated_at'])
+        except Exception:
+            return Response(
+                {'detail': 'Unable to read uploaded image. Please try taking the photo again.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response({
+            'photos': BuyerMasterSheetPhotoSerializer(created_photos, many=True, context={'request': request}).data,
+            'sheet': self._serialize_sheet(sheet, request),
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['delete', 'post'], url_path='delete-photo')
+    def delete_photo(self, request, pk=None):
+        sheet = self.get_object()
+        photo_id = request.query_params.get('photo_id') or request.data.get('photo_id')
+        if not photo_id:
+            return Response({'detail': 'photo_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        photo = BuyerMasterSheetPhoto.objects.filter(po__sheet=sheet, id=photo_id).first()
+        if not photo:
+            return Response({'detail': 'Photo not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        old_img = photo.image
+        photo.delete()
+        _safe_delete_image_file(old_img)
+        sheet.save(update_fields=['updated_at'])
+        return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='move-photo')
+    def move_photo(self, request, pk=None):
+        sheet = self.get_object()
+        photo_id = request.data.get('photo_id')
+        target_category = (request.data.get('target_category') or '').strip()
+        direction = (request.data.get('direction') or '').strip().lower()
+
+        photo = BuyerMasterSheetPhoto.objects.select_related('po').filter(po__sheet=sheet, id=photo_id).first()
+        if not photo:
+            return Response({'detail': 'Photo not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        with transaction.atomic():
+            if target_category and target_category != photo.category:
+                if target_category not in BUYER_MASTER_SHEET_CATEGORY_MAP:
+                    return Response({'detail': 'Invalid target category.'}, status=status.HTTP_400_BAD_REQUEST)
+                max_seq = (
+                    BuyerMasterSheetPhoto.objects
+                    .filter(po=photo.po, category=target_category)
+                    .aggregate(m=Max('sequence_order'))['m'] or 0
+                )
+                photo.category = target_category
+                photo.sequence_order = max_seq + 1
+                photo.save(update_fields=['category', 'sequence_order', 'updated_at'])
+            elif direction in ('left', 'right', 'up', 'down'):
+                siblings = list(
+                    BuyerMasterSheetPhoto.objects
+                    .filter(po=photo.po, category=photo.category)
+                    .order_by('sequence_order', 'captured_at')
+                )
+                # Normalize sequential numbering before swapping
+                for idx, sib in enumerate(siblings, start=1):
+                    if sib.sequence_order != idx:
+                        sib.sequence_order = idx
+                        sib.save(update_fields=['sequence_order'])
+                pos_idx = next((i for i, s in enumerate(siblings) if s.id == photo.id), None)
+                if pos_idx is not None:
+                    swap_idx = pos_idx - 1 if direction in ('left', 'up') else pos_idx + 1
+                    if 0 <= swap_idx < len(siblings):
+                        other = siblings[swap_idx]
+                        photo_seq = siblings[pos_idx].sequence_order
+                        other_seq = other.sequence_order
+                        siblings[pos_idx].sequence_order = other_seq
+                        other.sequence_order = photo_seq
+                        siblings[pos_idx].save(update_fields=['sequence_order'])
+                        other.save(update_fields=['sequence_order'])
+            sheet.save(update_fields=['updated_at'])
+
+        return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='submit')
+    def submit(self, request, pk=None):
+        sheet = self.get_object()
+        photo_count = BuyerMasterSheetPhoto.objects.filter(po__sheet=sheet).count()
+        if photo_count == 0:
+            return Response(
+                {'detail': 'Please upload at least one photo before submitting the Buyer Master Sheet.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        sheet.status = BuyerMasterSheetStatus.SUBMITTED
+        sheet.submitted_by = request.user
+        sheet.submitted_at = timezone.now()
+        sheet.save(update_fields=['status', 'submitted_by', 'submitted_at', 'updated_at'])
+
+        buyer_label = sheet.buyer.name if sheet.buyer_id and sheet.buyer else 'Buyer'
+        po_list = ', '.join(sheet.pos.values_list('po_number', flat=True))
+        submitter_name = request.user.get_full_name() or request.user.username
+        office_users = User.objects.filter(role__in=('admin', 'merchant'), is_active=True).exclude(id=request.user.id)
+        for recipient in office_users:
+            Notification.objects.create(
+                user=recipient,
+                title="Buyer Master Sheet Ready",
+                message=f"{buyer_label} (PO # {po_list}) submitted by {submitter_name} with {photo_count} photos.",
+                category="orders",
+                link=f"/buyer-master-sheets/{sheet.id}",
+            )
+
+        return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='reopen')
+    def reopen(self, request, pk=None):
+        sheet = self.get_object()
+        sheet.status = BuyerMasterSheetStatus.DRAFT
+        sheet.save(update_fields=['status', 'updated_at'])
+        return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['get'], url_path='export-pptx')
+    def export_pptx(self, request, pk=None):
+        sheet = (
+            BuyerMasterSheet.objects
+            .select_related('buyer', 'production_unit')
+            .prefetch_related('pos', 'pos__photos')
+            .filter(pk=self.get_object().pk)
+            .first()
+        )
+        pptx_bytes = generate_buyer_master_sheet_pptx_bytes(sheet)
+
+        buyer_raw = (sheet.buyer.name if sheet.buyer_id and sheet.buyer else 'Buyer').strip()
+        po_numbers = list(sheet.pos.order_by('sequence_order', 'created_at').values_list('po_number', flat=True))
+        safe_buyer = re.sub(r'[^A-Za-z0-9]+', '_', buyer_raw).strip('_') or 'Buyer'
+        safe_pos = '_'.join(re.sub(r'[^A-Za-z0-9]+', '', p) for p in po_numbers if str(p).strip())
+        if safe_pos:
+            safe_pos = safe_pos[:40]
+            filename = f"Brand_PPT_{safe_buyer}_PO_{safe_pos}.pptx"
+        else:
+            filename = f"Brand_PPT_{safe_buyer}.pptx"
+
+        sheet.download_count = (sheet.download_count or 0) + 1
+        sheet.last_downloaded_by = request.user
+        sheet.last_downloaded_at = timezone.now()
+        update_fields = ['download_count', 'last_downloaded_by', 'last_downloaded_at', 'updated_at']
+        if sheet.status == BuyerMasterSheetStatus.SUBMITTED:
+            sheet.status = BuyerMasterSheetStatus.DOWNLOADED
+            update_fields.append('status')
+        sheet.save(update_fields=update_fields)
+
+        try:
+            from .middleware import get_client_ip, get_user_agent
+            AuditLog.objects.create(
+                user=request.user,
+                username=request.user.get_full_name() or request.user.username,
+                user_role=request.user.role,
+                ip_address=get_client_ip(request),
+                user_agent=(get_user_agent(request) or '')[:500],
+                action=AuditAction.EXPORT,
+                module_name="Buyer Master Sheets",
+                model_name="Buyer Master Sheet",
+                object_id=str(sheet.id),
+                object_repr=f"Brand PPT — {buyer_raw} ({', '.join(po_numbers)})"[:250],
+                file_info={
+                    'filename': filename,
+                    'po_count': len(po_numbers),
+                    'photo_count': BuyerMasterSheetPhoto.objects.filter(po__sheet=sheet).count(),
+                },
+            )
+        except Exception:
+            pass
+
+        response = HttpResponse(
+            pptx_bytes,
+            content_type='application/vnd.openxmlformats-officedocument.presentationml.presentation',
         )
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         response['Access-Control-Expose-Headers'] = 'Content-Disposition'

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import {
   Camera, Plus, Search, Download, CheckCircle2, Clock, FileSpreadsheet,
-  Truck, Building2, Calendar, ChevronRight, Trash2, AlertCircle, PackageCheck, X
+  Truck, Building2, Calendar, ChevronRight, Trash2, AlertCircle, PackageCheck, X, Layers
 } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
@@ -266,6 +266,35 @@ export default function ContainerSheets() {
             {toast.text}
           </div>
         )}
+
+        {/* Quick Mobile Panel Switcher */}
+        <div style={{
+          display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem',
+          background: '#e2e8f0', padding: '4px', borderRadius: '14px', marginBottom: '0.9rem',
+        }}>
+          <button
+            type="button"
+            style={{
+              padding: '0.6rem 0.5rem', borderRadius: '10px', border: 'none',
+              background: '#ffffff', color: '#0f766e', fontWeight: 800, fontSize: '0.84rem',
+              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px', cursor: 'pointer',
+              boxShadow: '0 2px 6px rgba(15,23,42,0.08)',
+            }}
+          >
+            <FileSpreadsheet size={16} /> {dl('tab_vcif', 'VCIF Container')}
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/buyer-master-sheets')}
+            style={{
+              padding: '0.6rem 0.5rem', borderRadius: '10px', border: 'none',
+              background: 'transparent', color: '#475569', fontWeight: 700, fontSize: '0.84rem',
+              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px', cursor: 'pointer',
+            }}
+          >
+            <Layers size={16} /> {dl('tab_buyer_master', 'Buyer Master')}
+          </button>
+        </div>
 
         {/* Dispatcher Hero + Giant Start Button */}
         <div style={{

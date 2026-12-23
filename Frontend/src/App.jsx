@@ -37,6 +37,8 @@ import TallyPortal from './pages/TallyPortal';
 import AuditTrailPage from './pages/AuditTrailPage';
 import ContainerSheets from './pages/ContainerSheets';
 import ContainerSheetDetail from './pages/ContainerSheetDetail';
+import BuyerMasterSheets from './pages/BuyerMasterSheets';
+import BuyerMasterSheetDetail from './pages/BuyerMasterSheetDetail';
 import Breadcrumbs from './components/Breadcrumbs';
 
 import pinkcityLogo from "./assets/pinkcity_logo.png";
@@ -1662,6 +1664,22 @@ function AppLayout() {
               element={
                 <ProtectedRoute allowedRoles={['admin', 'dispatcher', 'supervisor', 'merchant']}>
                   <ContainerSheetDetail />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/buyer-master-sheets"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'dispatcher', 'supervisor', 'merchant']}>
+                  <BuyerMasterSheets />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/buyer-master-sheets/:id"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'dispatcher', 'supervisor', 'merchant']}>
+                  <BuyerMasterSheetDetail />
                 </ProtectedRoute>
               }
             />

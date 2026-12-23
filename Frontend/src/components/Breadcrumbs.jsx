@@ -240,6 +240,15 @@ function getCrumbsForPath(pathname, isAdmin = false) {
       { label: 'Container Inspection Sheet' }
     ];
   }
+  if (pathname === '/buyer-master-sheets') {
+    return [{ label: 'Buyer Master Sheets', path: '/buyer-master-sheets' }];
+  }
+  if (pathname.startsWith('/buyer-master-sheets/')) {
+    return [
+      { label: 'Buyer Master Sheets', path: '/buyer-master-sheets' },
+      { label: 'Brand PPT Sheet' }
+    ];
+  }
 
   // Admin & Tools
   if (pathname === '/tools') {

@@ -3024,6 +3024,76 @@ class StoreSellingRateTests(APITestCase):
         self.assertEqual(created.cost_rate, Decimal('10.00'))
         self.assertEqual(created.chargeable_total, Decimal('48.00'))
 
+    def test_daily_issue_ordering_uses_date_and_created_at_not_uuid(self):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        base_ts = timezone.now()
+        old_date_new_entry = StoreDailyIssue.objects.create(
+            voucher_no='VCH-ORD-1',
+            issue_date='2026-11-14',
+            contractor=self.contractor,
+            item=self.charge_item,
+            qty=Decimal('1.000'),
+            unit='No.',
+            rate=Decimal('12.00'),
+            status=StoreItemStatus.CHARGE,
+            production_unit=self.unit,
+            created_at=base_ts + timedelta(minutes=2),
+        )
+        mid_date_mid_entry = StoreDailyIssue.objects.create(
+            voucher_no='VCH-ORD-2',
+            issue_date='2026-12-16',
+            contractor=self.contractor,
+            item=self.charge_item,
+            qty=Decimal('1.000'),
+            unit='No.',
+            rate=Decimal('12.00'),
+            status=StoreItemStatus.CHARGE,
+            production_unit=self.unit,
+            created_at=base_ts + timedelta(minutes=1),
+        )
+        new_date_old_entry = StoreDailyIssue.objects.create(
+            voucher_no='VCH-ORD-3',
+            issue_date='2026-12-23',
+            contractor=self.contractor,
+            item=self.charge_item,
+            qty=Decimal('1.000'),
+            unit='No.',
+            rate=Decimal('12.00'),
+            status=StoreItemStatus.CHARGE,
+            production_unit=self.unit,
+            created_at=base_ts,
+        )
+
+        # Default (no ordering param) -> Newest Date (-issue_date, -created_at)
+        r_def = self.client.get('/api/store/daily-issues/', {'nopage': 'true'})
+        self.assertEqual(
+            [x['voucher_no'] for x in r_def.data],
+            ['VCH-ORD-3', 'VCH-ORD-2', 'VCH-ORD-1'],
+        )
+        # Oldest Date (issue_date, created_at)
+        r_old_date = self.client.get('/api/store/daily-issues/', {'nopage': 'true', 'ordering': 'issue_date,created_at'})
+        self.assertEqual(
+            [x['voucher_no'] for x in r_old_date.data],
+            ['VCH-ORD-1', 'VCH-ORD-2', 'VCH-ORD-3'],
+        )
+        # Recently Created (-created_at)
+        r_recent = self.client.get('/api/store/daily-issues/', {'nopage': 'true', 'ordering': '-created_at'})
+        self.assertEqual(
+            [x['voucher_no'] for x in r_recent.data],
+            ['VCH-ORD-1', 'VCH-ORD-2', 'VCH-ORD-3'],
+        )
+        # Oldest Created (created_at)
+        r_oldest = self.client.get('/api/store/daily-issues/', {'nopage': 'true', 'ordering': 'created_at'})
+        self.assertEqual(
+            [x['voucher_no'] for x in r_oldest.data],
+            ['VCH-ORD-3', 'VCH-ORD-2', 'VCH-ORD-1'],
+        )
+        self.assertIsNotNone(old_date_new_entry.id)
+        self.assertIsNotNone(mid_date_mid_entry.id)
+        self.assertIsNotNone(new_date_old_entry.id)
+
 
 
 

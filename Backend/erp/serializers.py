@@ -20,9 +20,14 @@ from .models import (
     StoreRequisition, StoreStockAdjustment, StorePurchaseRequest, StorePurchaseRequestItem, StorePurchaseRequestItemStatus,
     Notification, AuditLog,
     ContainerSheet, ContainerSheetPhoto, ContainerSheetStatus,
+    BuyerMasterSheet, BuyerMasterSheetPO, BuyerMasterSheetPhoto,
+    BuyerMasterSheetStatus, BuyerMasterSheetCategory,
 )
 from .vcif_constants import (
     VCIF_SECTIONS, VCIF_SLOT_MAP, VCIF_REQUIRED_SLOTS_COUNT, VCIF_DEFAULT_CARRIER,
+)
+from .buyer_master_sheet_constants import (
+    BUYER_MASTER_SHEET_CATEGORIES, BUYER_MASTER_SHEET_CATEGORY_ORDER,
 )
 
 
@@ -3557,6 +3562,180 @@ class ContainerSheetSerializer(ContainerSheetListSerializer):
 
     def get_sections_schema(self, obj):
         return VCIF_SECTIONS
+
+
+# ─────────────────────────────── Buyer Master Sheet (Brand PPT) Serializers ───────────────────────────────
+
+class BuyerMasterSheetPhotoSerializer(serializers.ModelSerializer):
+    image = RelativeImageField(read_only=True)
+    uploaded_by_name = serializers.SerializerMethodField()
+    category_display = serializers.CharField(source='get_category_display', read_only=True)
+
+    class Meta:
+        model = BuyerMasterSheetPhoto
+        fields = [
+            'id', 'po', 'category', 'category_display', 'sequence_order',
+            'image', 'notes', 'uploaded_by', 'uploaded_by_name',
+            'captured_at', 'updated_at',
+        ]
+
+    def get_uploaded_by_name(self, obj):
+        if obj.uploaded_by:
+            return obj.uploaded_by.get_full_name() or obj.uploaded_by.username
+        return ""
+
+
+class BuyerMasterSheetPOSerializer(serializers.ModelSerializer):
+    photos = serializers.SerializerMethodField()
+    photo_count = serializers.SerializerMethodField()
+    category_counts = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BuyerMasterSheetPO
+        fields = [
+            'id', 'sheet', 'po_number', 'sequence_order',
+            'photo_count', 'category_counts', 'photos',
+            'created_at', 'updated_at',
+        ]
+
+    def _ordered_photos(self, obj):
+        photos = list(obj.photos.all())
+        photos.sort(
+            key=lambda p: (
+                BUYER_MASTER_SHEET_CATEGORY_ORDER.get(p.category, 99),
+                p.sequence_order,
+                p.captured_at,
+            )
+        )
+        return photos
+
+    def get_photos(self, obj):
+        return BuyerMasterSheetPhotoSerializer(
+            self._ordered_photos(obj),
+            many=True,
+            context=self.context,
+        ).data
+
+    def get_photo_count(self, obj):
+        return len(list(obj.photos.all()))
+
+    def get_category_counts(self, obj):
+        counts = {cat['key']: 0 for cat in BUYER_MASTER_SHEET_CATEGORIES}
+        for p in obj.photos.all():
+            if p.category in counts:
+                counts[p.category] += 1
+        return counts
+
+
+class BuyerMasterSheetListSerializer(serializers.ModelSerializer):
+    buyer_name = serializers.CharField(source='buyer.name', read_only=True)
+    buyer_code = serializers.CharField(source='buyer.code', read_only=True)
+    unit_name = serializers.CharField(source='production_unit.name', read_only=True)
+    unit_code = serializers.CharField(source='production_unit.unit_code', read_only=True)
+    created_by_name = serializers.SerializerMethodField()
+    submitted_by_name = serializers.SerializerMethodField()
+    last_downloaded_by_name = serializers.SerializerMethodField()
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    po_numbers = serializers.SerializerMethodField()
+    po_count = serializers.SerializerMethodField()
+    photo_count = serializers.SerializerMethodField()
+    preview_image = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BuyerMasterSheet
+        fields = [
+            'id', 'buyer', 'buyer_name', 'buyer_code',
+            'production_unit', 'unit_name', 'unit_code',
+            'sheet_date', 'status', 'status_display', 'remarks',
+            'po_numbers', 'po_count', 'photo_count', 'preview_image',
+            'created_by', 'created_by_name',
+            'submitted_by', 'submitted_by_name', 'submitted_at',
+            'last_downloaded_by', 'last_downloaded_by_name', 'last_downloaded_at',
+            'download_count', 'created_at', 'updated_at',
+        ]
+
+    def validate(self, attrs):
+        is_create = self.instance is None
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+
+        if is_create:
+            if not attrs.get('buyer'):
+                raise serializers.ValidationError({'buyer': 'Buyer is required.'})
+            unit = attrs['production_unit'] if 'production_unit' in attrs else getattr(user, 'production_unit', None)
+            if not unit:
+                raise serializers.ValidationError({'production_unit': 'Factory Unit is required.'})
+            attrs['production_unit'] = unit
+            if not attrs.get('sheet_date'):
+                raise serializers.ValidationError({'sheet_date': 'Date is required.'})
+        else:
+            if 'buyer' in attrs and not attrs.get('buyer'):
+                raise serializers.ValidationError({'buyer': 'Buyer is required.'})
+            if 'production_unit' in attrs and not attrs.get('production_unit'):
+                raise serializers.ValidationError({'production_unit': 'Factory Unit is required.'})
+            if 'sheet_date' in attrs and not attrs.get('sheet_date'):
+                raise serializers.ValidationError({'sheet_date': 'Date is required.'})
+
+        return attrs
+
+    def get_created_by_name(self, obj):
+        if obj.created_by:
+            return obj.created_by.get_full_name() or obj.created_by.username
+        return ""
+
+    def get_submitted_by_name(self, obj):
+        if obj.submitted_by:
+            return obj.submitted_by.get_full_name() or obj.submitted_by.username
+        return ""
+
+    def get_last_downloaded_by_name(self, obj):
+        if obj.last_downloaded_by:
+            return obj.last_downloaded_by.get_full_name() or obj.last_downloaded_by.username
+        return ""
+
+    def _ordered_pos(self, obj):
+        return sorted(list(obj.pos.all()), key=lambda po: (po.sequence_order, po.created_at))
+
+    def get_po_numbers(self, obj):
+        return [po.po_number for po in self._ordered_pos(obj) if (po.po_number or '').strip()]
+
+    def get_po_count(self, obj):
+        return len(list(obj.pos.all()))
+
+    def get_photo_count(self, obj):
+        return sum(len(list(po.photos.all())) for po in obj.pos.all())
+
+    def get_preview_image(self, obj):
+        for po in self._ordered_pos(obj):
+            photos = sorted(
+                list(po.photos.all()),
+                key=lambda p: (
+                    BUYER_MASTER_SHEET_CATEGORY_ORDER.get(p.category, 99),
+                    p.sequence_order,
+                    p.captured_at,
+                ),
+            )
+            if photos and photos[0].image:
+                return to_relative_media_url(photos[0].image)
+        return None
+
+
+class BuyerMasterSheetSerializer(BuyerMasterSheetListSerializer):
+    pos = serializers.SerializerMethodField()
+    categories_schema = serializers.SerializerMethodField()
+
+    class Meta(BuyerMasterSheetListSerializer.Meta):
+        fields = BuyerMasterSheetListSerializer.Meta.fields + ['pos', 'categories_schema']
+
+    def get_pos(self, obj):
+        return BuyerMasterSheetPOSerializer(
+            self._ordered_pos(obj),
+            many=True,
+            context=self.context,
+        ).data
+
+    def get_categories_schema(self, obj):
+        return BUYER_MASTER_SHEET_CATEGORIES
 
 
 

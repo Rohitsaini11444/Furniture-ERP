@@ -176,7 +176,7 @@ export default function StoreManagement() {
   // Ordering states for tabs
   const [orderItemMaster, setOrderItemMaster] = useState('item_code');
   const [orderMaterialIn, setOrderMaterialIn] = useState('-inward_date,-created_at');
-  const [orderDailyIssue, setOrderDailyIssue] = useState('-id');
+  const [orderDailyIssue, setOrderDailyIssue] = useState('-issue_date,-created_at');
 
   // Total count states for Server-Side Pagination
   const [itemMasterTotalCount, setItemMasterTotalCount] = useState(0);
@@ -413,6 +413,7 @@ export default function StoreManagement() {
         setMaterialInTotalCount(res.data.count ?? (res.data.results || res.data || []).length);
       } else if (tabKey === 'daily-issue') {
         const p = targetPage !== undefined ? targetPage : pageDailyIssue;
+        const ordVal = orderDailyIssue !== 'draft' ? orderDailyIssue : undefined;
         const res = await api.get('/store/daily-issues/', {
           params: {
             page: p,
@@ -420,6 +421,7 @@ export default function StoreManagement() {
             search: searchVal || undefined,
             contractor: contVal || undefined,
             status: statusVal || undefined,
+            ordering: ordVal || undefined,
           }
         });
         setDailyIssuesList(res.data.results || res.data || []);
@@ -483,7 +485,7 @@ export default function StoreManagement() {
     } finally {
       setLoading(false);
     }
-  }, [searchQuery, selectedCategory, selectedStatus, selectedContractorFilter, selectedSupplierFilter, materialInMonthFilter, selectedMaterialInItemFilter, orderMaterialIn, fetchMaterialInSummary, personnelRoleFilter, pageItemMaster, pageMaterialIn, pageDailyIssue, pageRequisitions, pagePurchaseRequests, prStatusFilter, pageAdjustments, pageContractors]);
+  }, [searchQuery, selectedCategory, selectedStatus, selectedContractorFilter, selectedSupplierFilter, materialInMonthFilter, selectedMaterialInItemFilter, orderMaterialIn, orderDailyIssue, fetchMaterialInSummary, personnelRoleFilter, pageItemMaster, pageMaterialIn, pageDailyIssue, pageRequisitions, pagePurchaseRequests, prStatusFilter, pageAdjustments, pageContractors]);
 
   // Fetch categories once on mount
   const fetchCategories = useCallback(async () => {
@@ -833,6 +835,7 @@ export default function StoreManagement() {
     materialInMonthFilter,
     selectedMaterialInItemFilter,
     orderMaterialIn,
+    orderDailyIssue,
   ]);
 
   const handleMaterialInMonthChange = (val) => {
@@ -880,8 +883,10 @@ export default function StoreManagement() {
   ];
 
   const dailyIssueOrderOptions = [
-    { value: '-id', label: 'Recently Created' },
-    { value: 'id', label: 'Oldest Created' },
+    { value: '-issue_date,-created_at', label: 'Newest Date' },
+    { value: 'issue_date,created_at', label: 'Oldest Date' },
+    { value: '-created_at', label: 'Recently Created' },
+    { value: 'created_at', label: 'Oldest Created' },
     { value: 'draft', label: 'Drafts', badge: dailyIssueDrafts.length, icon: FileEdit, isDividerBefore: true },
   ];
 

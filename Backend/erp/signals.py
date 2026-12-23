@@ -8,7 +8,7 @@ from django.forms.models import model_to_dict
 from .models import (
     AuditLog, AuditAction, Buyer, BuyerMaster, BuyerPI, SupplierPO,
     Supplier, StoreItem, StoreItemCategory, StoreMaterialIn, StoreDailyIssue,
-    Sample, Finish, ProductionJob, ProductionUnit, User, ContainerSheet
+    Sample, Finish, ProductionJob, ProductionUnit, User, ContainerSheet, BuyerMasterSheet
 )
 from .middleware import get_current_user, get_client_ip, get_user_agent, is_bulk_import_mode, is_bulk_mode
 
@@ -28,6 +28,7 @@ MODEL_MODULE_MAP = {
     ProductionUnit: ("Unit Management", "Production Unit"),
     User: ("User Management", "System User"),
     ContainerSheet: ("VCIF Container Sheets", "Container Inspection Sheet"),
+    BuyerMasterSheet: ("Buyer Master Sheets", "Buyer Master Sheet"),
 }
 
 def serialize_val(val):
