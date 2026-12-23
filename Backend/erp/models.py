@@ -1312,6 +1312,14 @@ class StoreItem(models.Model):
     )
     base_rate = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, verbose_name="Master Base Rate (₹)")
     current_rate = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, verbose_name="Current Effective Rate (₹)")
+    selling_rate = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        verbose_name="Contractor Selling Price (₹)",
+        help_text="Rate charged to contractors for Chargeable items (falls back to purchase cost if blank)",
+    )
     weight = models.DecimalField(max_digits=10, decimal_places=3, null=True, blank=True, verbose_name="Weight per unit")
     image = models.ImageField(upload_to="store_items/", null=True, blank=True, verbose_name="Item Image")
     default_status = models.CharField(
@@ -1430,6 +1438,14 @@ class StoreItem(models.Model):
         if t_qty > Decimal('0.00') and t_amt > Decimal('0.00'):
             return round(t_amt / t_qty, 2)
         return self.current_rate or self.base_rate
+
+    @property
+    def effective_issue_rate(self):
+        """Rate billed to contractors on issue (selling_rate for chargeable items, else purchase cost)."""
+        if normalize_store_item_status(self.default_status) == StoreItemStatus.CHARGE:
+            if self.selling_rate is not None and Decimal(str(self.selling_rate)) > Decimal('0.00'):
+                return Decimal(str(self.selling_rate)).quantize(Decimal('0.01'))
+        return Decimal(str(self.current_rate or self.base_rate or '0.00')).quantize(Decimal('0.01'))
 
     @property
     def total_stock_value(self):
@@ -1903,6 +1919,14 @@ class StoreDailyIssue(models.Model):
     qty = models.DecimalField(max_digits=12, decimal_places=3, verbose_name="Issued Qty")
     unit = models.CharField(max_length=30, default="No.", verbose_name="Unit")
     rate = models.DecimalField(max_digits=12, decimal_places=2, verbose_name="Issue Rate (₹)")
+    cost_rate = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        verbose_name="Purchase Cost Snapshot (₹)",
+        help_text="Supplier purchase cost at the time of issue (for internal margin tracking)",
+    )
     status = models.CharField(
         max_length=20,
         choices=StoreItemStatus.choices,
@@ -1931,10 +1955,14 @@ class StoreDailyIssue(models.Model):
         if not self.month_year and self.issue_date:
             if hasattr(self.issue_date, 'strftime'):
                 self.month_year = self.issue_date.strftime('%b-%y')
-        if (self.rate is None or self.rate == 0) and self.item:
-            self.rate = self.item.current_rate or self.item.base_rate or Decimal('0.00')
         if (not self.status or self.status == '') and self.item:
             self.status = self.item.default_status or StoreItemStatus.CHARGE
+        if (self.rate is None or self.rate == 0) and self.item:
+            self.rate = self.item.effective_issue_rate
+        if self.cost_rate is None and self.item:
+            self.cost_rate = Decimal(str(self.item.current_rate or self.item.base_rate or '0.00')).quantize(Decimal('0.01'))
+        elif self.cost_rate is not None:
+            self.cost_rate = Decimal(str(self.cost_rate)).quantize(Decimal('0.01'))
         self.status = normalize_store_item_status(self.status)
         self.rate = Decimal(str(self.rate or '0.00')).quantize(Decimal('0.01'))
         self.qty = Decimal(str(self.qty or '0.000')).quantize(Decimal('0.001'))
@@ -1997,10 +2025,10 @@ class StoreMaterialReturn(models.Model):
         if not self.month_year and self.return_date:
             if hasattr(self.return_date, 'strftime'):
                 self.month_year = self.return_date.strftime('%b-%y')
-        if (self.rate is None or self.rate == 0) and self.item:
-            self.rate = self.item.current_rate or self.item.base_rate or Decimal('0.00')
         if (not self.status or self.status == '') and self.item:
             self.status = self.item.default_status or StoreItemStatus.CHARGE
+        if (self.rate is None or self.rate == 0) and self.item:
+            self.rate = self.item.effective_issue_rate
         self.status = normalize_store_item_status(self.status)
         self.rate = Decimal(str(self.rate or '0.00')).quantize(Decimal('0.01'))
         self.qty = Decimal(str(self.qty or '0.000')).quantize(Decimal('0.001'))

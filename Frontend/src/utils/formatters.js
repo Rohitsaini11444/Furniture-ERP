@@ -247,3 +247,41 @@ export function getStoreChargeStatusDisplay(status) {
   };
 }
 
+export function getStoreIssueRate(item) {
+  if (!item) return 0;
+  if (
+    item.effective_issue_rate !== undefined &&
+    item.effective_issue_rate !== null &&
+    item.effective_issue_rate !== ''
+  ) {
+    const eff = parseFloat(item.effective_issue_rate);
+    if (!Number.isNaN(eff)) return eff;
+  }
+  const cost = parseFloat(item.current_rate ?? item.base_rate ?? 0) || 0;
+  if (isStoreChargeable(item.default_status)) {
+    const sale = parseFloat(item.selling_rate);
+    if (!Number.isNaN(sale) && sale > 0) return sale;
+  }
+  return cost;
+}
+
+export function getStoreSaleRateInfo(item) {
+  const isChargeable = isStoreChargeable(item?.default_status);
+  const costRate = parseFloat(item?.current_rate ?? item?.base_rate ?? 0) || 0;
+  const rawSale = item?.selling_rate;
+  const parsedSale = rawSale !== '' && rawSale !== null && rawSale !== undefined ? parseFloat(rawSale) : NaN;
+  const hasCustomSellingRate = !Number.isNaN(parsedSale) && parsedSale > 0;
+  const saleRate = isChargeable && hasCustomSellingRate ? parsedSale : costRate;
+  const profit = saleRate - costRate;
+  const marginPct = costRate > 0 ? (profit / costRate) * 100 : null;
+  return {
+    isChargeable,
+    hasCustomSellingRate,
+    costRate,
+    saleRate,
+    profit,
+    marginPct,
+    isLoss: isChargeable && hasCustomSellingRate && profit < 0,
+  };
+}
+

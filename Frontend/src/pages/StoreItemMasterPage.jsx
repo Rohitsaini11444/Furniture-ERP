@@ -11,7 +11,7 @@ import StoreCategoryModal from '../components/StoreCategoryModal';
 import { FormSkeleton } from '../components/TableSkeleton';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { UnsavedChangesModal } from '../components/UnsavedChangesModal';
-import { STORE_UNIT_OPTIONS, normalizeStoreChargeStatus, normalizeStoreUnit } from '../utils/formatters';
+import { STORE_UNIT_OPTIONS, normalizeStoreChargeStatus, normalizeStoreUnit, isStoreChargeable, getStoreSaleRateInfo } from '../utils/formatters';
 
 export default function StoreItemMasterPage() {
   const navigate = useNavigate();
@@ -35,6 +35,7 @@ export default function StoreItemMasterPage() {
     unit: 'No.',
     base_rate: '0.00',
     current_rate: '0.00',
+    selling_rate: '',
     weight: '',
     default_status: 'non-charge',
     reorder_level: '10.00',
@@ -125,6 +126,7 @@ export default function StoreItemMasterPage() {
           const item = res.data;
           const bRate = item.base_rate !== undefined && item.base_rate !== null ? String(item.base_rate) : '0.00';
           const cRate = item.current_rate !== undefined && item.current_rate !== null ? String(item.current_rate) : bRate;
+          const sRate = item.selling_rate !== undefined && item.selling_rate !== null ? String(item.selling_rate) : '';
           const normalizedUnit = normalizeStoreUnit(item.tally_unit || item.unit);
           setFormData({
             item_code: item.item_code || '',
@@ -133,6 +135,7 @@ export default function StoreItemMasterPage() {
             unit: normalizedUnit,
             base_rate: bRate,
             current_rate: cRate,
+            selling_rate: sRate,
             weight: item.weight || '',
             default_status: normalizeStoreChargeStatus(item.default_status),
             reorder_level: item.reorder_level || '10.00',
@@ -255,6 +258,13 @@ export default function StoreItemMasterPage() {
       const curRate = parseFloat(formData.current_rate);
       if (isNaN(curRate) || curRate < 0) {
         errors.current_rate = 'Current rate cannot be negative.';
+      }
+    }
+
+    if (formData.selling_rate !== '' && formData.selling_rate !== null && formData.selling_rate !== undefined) {
+      const saleRate = parseFloat(formData.selling_rate);
+      if (isNaN(saleRate) || saleRate < 0) {
+        errors.selling_rate = 'Selling price cannot be negative.';
       }
     }
 
@@ -891,7 +901,7 @@ export default function StoreItemMasterPage() {
                       }}
                     />
                     <span style={{ fontSize: '0.75rem', color: '#8b5a2b', display: 'block', marginTop: '3px', fontWeight: 600 }}>
-                      Active rate in Listing UI & Stock Valuation
+                      Active purchase / cost rate (auto-updated by Material In & used in Stock Valuation)
                     </span>
                     {formErrors.current_rate && (
                       <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#dc2626', fontSize: '0.78rem', marginTop: '4px' }}>
@@ -936,6 +946,82 @@ export default function StoreItemMasterPage() {
                   <option value="non-charge">Non-Chargeable (Free / Company Store Expense)</option>
                 </select>
               </div>
+
+              {/* Conditional Contractor Selling Price (shown only for Chargeable items) */}
+              {isStoreChargeable(formData.default_status) && (() => {
+                const saleInfo = getStoreSaleRateInfo(formData);
+                return (
+                  <div style={{
+                    backgroundColor: saleInfo.isLoss ? '#fef2f2' : '#fff7ed',
+                    border: `1.5px solid ${saleInfo.isLoss ? '#fecaca' : '#fed7aa'}`,
+                    borderRadius: '10px',
+                    padding: '0.8rem 0.95rem',
+                    gridColumn: '1 / -1',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                    gap: '0.85rem',
+                    alignItems: 'center'
+                  }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, color: formErrors.selling_rate ? '#dc2626' : '#9a3412', marginBottom: '4px' }}>
+                        Contractor Selling Price (₹)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        name="selling_rate"
+                        value={formData.selling_rate}
+                        onChange={handleChange}
+                        placeholder={`Leave blank to bill at cost (₹ ${saleInfo.costRate.toFixed(2)})`}
+                        style={{
+                          width: '100%',
+                          padding: '0.65rem 0.85rem',
+                          borderRadius: '8px',
+                          border: formErrors.selling_rate ? '1.5px solid #dc2626' : `1px solid ${saleInfo.isLoss ? '#fca5a5' : '#fdba74'}`,
+                          backgroundColor: '#ffffff',
+                          fontSize: '0.95rem',
+                          fontWeight: 700,
+                          color: '#9a3412',
+                          boxSizing: 'border-box'
+                        }}
+                      />
+                      <span style={{ fontSize: '0.73rem', color: '#7c2d12', display: 'block', marginTop: '3px' }}>
+                        Billed on Daily Issue & Contractor PDF. Supplier Material-In bills never overwrite this price.
+                      </span>
+                      {formErrors.selling_rate && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#dc2626', fontSize: '0.78rem', marginTop: '4px' }}>
+                          <AlertCircle size={13} />
+                          <span>{formErrors.selling_rate}</span>
+                        </div>
+                      )}
+                    </div>
+                    <div style={{
+                      backgroundColor: '#ffffff',
+                      border: `1px solid ${saleInfo.isLoss ? '#fecaca' : '#fed7aa'}`,
+                      borderRadius: '8px',
+                      padding: '0.65rem 0.85rem',
+                      fontSize: '0.8rem',
+                      color: '#334155'
+                    }}>
+                      <div style={{ fontWeight: 700, color: saleInfo.isLoss ? '#dc2626' : '#9a3412', marginBottom: '2px' }}>
+                        {saleInfo.hasCustomSellingRate
+                          ? (saleInfo.isLoss ? '⚠ Selling Below Purchase Cost' : 'Contractor Billing Margin Preview')
+                          : 'Fallback: Billing at Purchase Cost'}
+                      </div>
+                      <div>
+                        Cost <strong>₹ {saleInfo.costRate.toFixed(2)}</strong> → Selling <strong>₹ {saleInfo.saleRate.toFixed(2)}</strong> / {formData.unit || 'unit'}
+                      </div>
+                      <div style={{ fontWeight: 800, color: saleInfo.isLoss ? '#dc2626' : (saleInfo.profit > 0 ? '#15803d' : '#64748b'), marginTop: '2px' }}>
+                        Profit: {saleInfo.profit >= 0 ? '+' : ''}₹ {saleInfo.profit.toFixed(2)}
+                        {saleInfo.hasCustomSellingRate && saleInfo.marginPct !== null
+                          ? ` (${saleInfo.marginPct >= 0 ? '+' : ''}${saleInfo.marginPct.toFixed(1)}%)`
+                          : ''}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Reorder Threshold */}
               <div>

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, ArrowUpRight, Save, AlertCircle, UserCheck, ShieldAlert } from 'lucide-react';
 import api from '../api/axios';
-import { getStoreChargeStatusDisplay, normalizeStoreChargeStatus } from '../utils/formatters';
+import { getStoreChargeStatusDisplay, normalizeStoreChargeStatus, getStoreIssueRate } from '../utils/formatters';
 
 export default function StoreDailyIssueModal({ isOpen, onClose, items, contractors, persons, units, onSuccess }) {
   const [formData, setFormData] = useState({
@@ -50,7 +50,7 @@ export default function StoreDailyIssueModal({ isOpen, onClose, items, contracto
           ...prev,
           item: list[0].id,
           unit: list[0].unit,
-          rate: list[0].current_rate || list[0].base_rate || '',
+          rate: getStoreIssueRate(list[0]) || '',
           status: normalizeStoreChargeStatus(list[0].default_status)
         }));
       } else {
@@ -163,7 +163,7 @@ export default function StoreDailyIssueModal({ isOpen, onClose, items, contracto
         ...prev,
         item: found.id,
         unit: found.unit,
-        rate: found.current_rate || found.base_rate || '',
+        rate: getStoreIssueRate(found) || '',
         status: normalizeStoreChargeStatus(found.default_status)
       }));
     } else {
@@ -418,7 +418,7 @@ export default function StoreDailyIssueModal({ isOpen, onClose, items, contracto
                   <option value="">Select Store Item in Unit</option>
                   {unitItems.map(i => (
                     <option key={i.id} value={i.id}>
-                      {i.item_code} - {i.item_name} (Unit Stock: {i.unit_balance_stock_qty ?? i.balance_stock_qty} {i.unit} @ ₹{i.current_rate || i.base_rate})
+                      {i.item_code} - {i.item_name} (Unit Stock: {i.unit_balance_stock_qty ?? i.balance_stock_qty} {i.unit} @ ₹{getStoreIssueRate(i).toFixed(2)})
                     </option>
                   ))}
                 </>

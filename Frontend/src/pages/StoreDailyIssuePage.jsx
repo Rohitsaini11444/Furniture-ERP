@@ -12,6 +12,7 @@ import { UnsavedChangesModal } from '../components/UnsavedChangesModal';
 import {
   getStoreChargeStatusDisplay,
   isStoreChargeable,
+  getStoreIssueRate,
   normalizeStoreChargeStatus,
 } from '../utils/formatters';
 
@@ -182,7 +183,7 @@ export default function StoreDailyIssuePage() {
           const matched = unitItems.find(i => String(i.id) === String(row.item));
           if (!matched) return row;
           const nextUnit = matched.unit || row.unit || 'pcs';
-          const nextRate = matched.current_rate || matched.base_rate || '';
+          const nextRate = getStoreIssueRate(matched) || '';
           const nextStatus = normalizeStoreChargeStatus(matched.default_status);
           const q = parseFloat(row.qty) || 0;
           const r = parseFloat(nextRate) || 0;
@@ -379,7 +380,7 @@ export default function StoreDailyIssuePage() {
       target.item = selectedItemId;
       if (itemObj) {
         target.unit = itemObj.unit || 'pcs';
-        target.rate = itemObj.current_rate || itemObj.base_rate || '';
+        target.rate = getStoreIssueRate(itemObj) || '';
         target.status = normalizeStoreChargeStatus(itemObj.default_status);
 
         const q = parseFloat(target.qty) || 0;

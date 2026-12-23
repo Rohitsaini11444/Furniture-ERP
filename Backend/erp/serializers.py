@@ -2849,13 +2849,15 @@ class StoreItemRateHistorySerializer(serializers.ModelSerializer):
 class StoreItemCompactSerializer(serializers.ModelSerializer):
     """Lightweight StoreItem serializer for dropdown pickers (skips stock math & rate history)."""
     category_name = serializers.CharField(source='category.name', read_only=True)
+    effective_issue_rate = serializers.ReadOnlyField()
 
     class Meta:
         model = StoreItem
         fields = [
             'id', 'item_code', 'item_name', 'category', 'category_name',
             'unit', 'tally_item_name', 'tally_unit',
-            'base_rate', 'current_rate', 'default_status', 'is_active',
+            'base_rate', 'current_rate', 'selling_rate', 'effective_issue_rate',
+            'default_status', 'is_active',
         ]
 
 
@@ -2878,6 +2880,11 @@ class StoreItemSerializer(serializers.ModelSerializer):
         max_digits=12, decimal_places=2, min_value=Decimal('0.00'), required=False, default=Decimal('0.00'),
         error_messages={'min_value': 'Current rate cannot be negative.', 'max_digits': 'Current rate cannot exceed 12 digits.'}
     )
+    selling_rate = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal('0.00'), required=False, allow_null=True,
+        error_messages={'min_value': 'Selling price cannot be negative.', 'max_digits': 'Selling price cannot exceed 12 digits.'}
+    )
+    effective_issue_rate = serializers.ReadOnlyField()
     reorder_level = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=Decimal('0.00'), required=False, default=Decimal('10.00'),
         error_messages={'min_value': 'Reorder level cannot be negative.', 'max_digits': 'Reorder level cannot exceed 12 digits.'}
@@ -2895,7 +2902,7 @@ class StoreItemSerializer(serializers.ModelSerializer):
         if isinstance(data, dict):
             from .tally_sync import canonicalize_store_unit
             data = data.copy()
-            for field in ['base_rate', 'current_rate', 'weight', 'reorder_level', 'category', 'tally_unit']:
+            for field in ['base_rate', 'current_rate', 'selling_rate', 'weight', 'reorder_level', 'category', 'tally_unit']:
                 if data.get(field) == '':
                     data[field] = None
             for tally_field in ['tally_item_name', 'tally_unit']:
@@ -3198,7 +3205,7 @@ class StoreDailyIssueSerializer(serializers.ModelSerializer):
     class Meta:
         model = StoreDailyIssue
         fields = '__all__'
-        read_only_fields = ['id', 'created_at', 'total_amount', 'chargeable_total', 'non_chargeable_total']
+        read_only_fields = ['id', 'created_at', 'cost_rate', 'total_amount', 'chargeable_total', 'non_chargeable_total']
 
     def get_production_unit_name(self, obj):
         return obj.production_unit.name if obj.production_unit else ""
@@ -3228,8 +3235,9 @@ class StoreDailyIssueSerializer(serializers.ModelSerializer):
         if not item:
             raise serializers.ValidationError({"item": ["Store item is required."]})
 
-        # Enforce fixed rate and charge status from StoreItem master
-        attrs['rate'] = Decimal(str(item.current_rate or item.base_rate or '0.00')).quantize(Decimal('0.01'))
+        # Enforce fixed issue rate (selling_rate for chargeable items, else cost) and snapshot purchase cost
+        attrs['rate'] = item.effective_issue_rate
+        attrs['cost_rate'] = Decimal(str(item.current_rate or item.base_rate or '0.00')).quantize(Decimal('0.01'))
         attrs['status'] = normalize_store_item_status(item.default_status)
 
         qty = attrs.get('qty')

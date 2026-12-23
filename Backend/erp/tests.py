@@ -2153,7 +2153,8 @@ class StoreItemQueryPerformanceTests(APITestCase):
             {
                 'id', 'item_code', 'item_name', 'category', 'category_name',
                 'unit', 'tally_item_name', 'tally_unit',
-                'base_rate', 'current_rate', 'default_status', 'is_active',
+                'base_rate', 'current_rate', 'selling_rate', 'effective_issue_rate',
+                'default_status', 'is_active',
             },
         )
 
@@ -2800,6 +2801,229 @@ class StoreItemSequentialCodeTests(APITestCase):
         self.assertEqual(imp_res.data['imported'], 2)
         self.assertEqual(StoreItem.objects.get(item_name='Imported Item A').item_code, 'IT1001')
         self.assertEqual(StoreItem.objects.get(item_name='Imported Item B').item_code, 'IT1002')
+
+
+class StoreSellingRateTests(APITestCase):
+    """Verify separate supplier cost vs contractor selling price across inward, issue, billing, matrix, and stock valuation."""
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='sr_admin', password='pw', role=RoleChoices.ADMIN
+        )
+        self.contractor = User.objects.create_user(
+            username='sr_contractor', password='pw', role=RoleChoices.CONTRACTOR,
+            first_name='Ramesh', last_name='Kumar'
+        )
+        self.unit = ProductionUnit.objects.create(
+            name='Unit 1', unit_code='U1', is_active=True
+        )
+        self.supplier = Supplier.objects.create(name='Test Supplier')
+        self.cat = StoreItemCategory.objects.create(name='Abrasives', code='ABR')
+
+        self.charge_item = StoreItem.objects.create(
+            item_code='IT901',
+            item_name="Gex 5'80 DPA/PSA",
+            category=self.cat,
+            unit='No.',
+            base_rate=Decimal('10.00'),
+            current_rate=Decimal('10.00'),
+            selling_rate=Decimal('12.00'),
+            default_status=StoreItemStatus.CHARGE,
+        )
+        self.fallback_item = StoreItem.objects.create(
+            item_code='IT902',
+            item_name='Iron Sheet',
+            category=self.cat,
+            unit='No.',
+            base_rate=Decimal('10.00'),
+            current_rate=Decimal('10.00'),
+            selling_rate=None,
+            default_status=StoreItemStatus.CHARGE,
+        )
+        self.free_item = StoreItem.objects.create(
+            item_code='IT903',
+            item_name='Free Cloth',
+            category=self.cat,
+            unit='No.',
+            base_rate=Decimal('10.00'),
+            current_rate=Decimal('10.00'),
+            selling_rate=Decimal('15.00'),
+            default_status=StoreItemStatus.NON_CHARGE,
+        )
+
+        # Inward stock at ₹10 purchase cost for all three items
+        for idx, it in enumerate((self.charge_item, self.fallback_item, self.free_item), start=1):
+            StoreMaterialIn.objects.create(
+                voucher_no=f'INW-SR-{idx}',
+                bill_no=f'BILL-SR-{idx}',
+                inward_date='2026-12-01',
+                supplier=self.supplier,
+                item=it,
+                qty=Decimal('100.000'),
+                unit='No.',
+                bill_rate=Decimal('10.00'),
+                total_amount=Decimal('1000.00'),
+                production_unit=self.unit,
+            )
+
+        self.client.force_authenticate(user=self.admin)
+
+    def test_material_in_updates_cost_without_overwriting_selling_rate(self):
+        # Receive new bill at ₹11.00 (cost rises; selling_rate ₹12.00 must stay untouched)
+        res = self.client.post('/api/store/material-in/', {
+            'voucher_no': 'INW-SR-COST-UP',
+            'bill_no': 'BILL-COST-UP',
+            'inward_date': '2026-12-05',
+            'supplier': str(self.supplier.id),
+            'item': str(self.charge_item.id),
+            'qty': '10.000',
+            'unit': 'No.',
+            'bill_rate': '11.00',
+            'production_unit': str(self.unit.id),
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.charge_item.refresh_from_db()
+        self.assertEqual(self.charge_item.current_rate, Decimal('11.00'))
+        self.assertEqual(self.charge_item.selling_rate, Decimal('12.00'))
+        self.assertEqual(self.charge_item.effective_issue_rate, Decimal('12.00'))
+
+    def test_material_in_warns_when_cost_exceeds_selling_rate(self):
+        from erp.models import Notification
+        res = self.client.post('/api/store/material-in/', {
+            'voucher_no': 'INW-SR-NEG',
+            'bill_no': 'BILL-NEG',
+            'inward_date': '2026-12-06',
+            'supplier': str(self.supplier.id),
+            'item': str(self.charge_item.id),
+            'qty': '5.000',
+            'unit': 'No.',
+            'bill_rate': '13.50',
+            'production_unit': str(self.unit.id),
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.charge_item.refresh_from_db()
+        self.assertEqual(self.charge_item.selling_rate, Decimal('12.00'))
+        self.assertTrue(
+            Notification.objects.filter(
+                title='Material Inward Recorded',
+                message__icontains='exceeds contractor selling price',
+            ).exists()
+        )
+
+    def test_daily_issue_billing_matrix_pdf_and_stock_valuation(self):
+        from erp.store_billing import build_matrix_report_data, generate_individual_bill_pdf
+
+        # Bulk issue: client sends stale ₹10.00, backend must enforce ₹12.00 for charge_item
+        url = reverse('store-daily-issue-bulk-issue')
+        res = self.client.post(url, {
+            'issue_date': '2026-12-10',
+            'month_year': 'Dec-26',
+            'contractor': str(self.contractor.id),
+            'production_unit': str(self.unit.id),
+            'items': [
+                {'item': str(self.charge_item.id), 'qty': 5, 'unit': 'No.', 'rate': 10},
+                {'item': str(self.fallback_item.id), 'qty': 3, 'unit': 'No.', 'rate': 1},
+                {'item': str(self.free_item.id), 'qty': 2, 'unit': 'No.', 'rate': 15},
+            ],
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
+        iss_charge = StoreDailyIssue.objects.get(item=self.charge_item)
+        iss_fallback = StoreDailyIssue.objects.get(item=self.fallback_item)
+        iss_free = StoreDailyIssue.objects.get(item=self.free_item)
+
+        self.assertEqual(iss_charge.rate, Decimal('12.00'))
+        self.assertEqual(iss_charge.cost_rate, Decimal('10.00'))
+        self.assertEqual(iss_charge.chargeable_total, Decimal('60.00'))
+
+        self.assertEqual(iss_fallback.rate, Decimal('10.00'))
+        self.assertEqual(iss_fallback.cost_rate, Decimal('10.00'))
+        self.assertEqual(iss_fallback.chargeable_total, Decimal('30.00'))
+
+        self.assertEqual(iss_free.status, StoreItemStatus.NON_CHARGE)
+        self.assertEqual(iss_free.chargeable_total, Decimal('0.00'))
+
+        # Individual contractor bill JSON & PDF
+        bill_res = self.client.get('/api/store/monthly-contractor-bill/', {
+            'contractor': str(self.contractor.id),
+            'production_unit': str(self.unit.id),
+            'month': '2026-12',
+        })
+        self.assertEqual(bill_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(bill_res.data['total_chargeable_amount'], 90.0)
+        pdf_bytes = generate_individual_bill_pdf(bill_res.data)
+        self.assertTrue(pdf_bytes.startswith(b'%PDF'))
+
+        # Matrix report uses selling rate ₹12.00 (even when mixed rates exist)
+        StoreDailyIssue.objects.create(
+            voucher_no='VCH-SR-MIX',
+            issue_date='2026-12-12',
+            month_year='Dec-26',
+            contractor=self.contractor,
+            item=self.charge_item,
+            qty=Decimal('1.000'),
+            unit='No.',
+            rate=Decimal('11.50'),
+            status=StoreItemStatus.CHARGE,
+            production_unit=self.unit,
+        )
+        matrix = build_matrix_report_data(
+            month_raw='2026-12',
+            contractor_ids=[str(self.contractor.id)],
+            production_unit_id=str(self.unit.id),
+        )
+        row_charge = next(r for r in matrix['items'] if r['item_id'] == str(self.charge_item.id))
+        self.assertTrue(row_charge['has_mixed_rates'])
+        self.assertEqual(row_charge['rate'], 12.0)
+        self.assertEqual(row_charge['row_total_amount'], 71.5)
+
+        # Stock Summary valuation stays strictly at purchase cost (₹10.00)
+        stk_res = self.client.get('/api/store/stock-summary/', {'search': 'IT901'})
+        self.assertEqual(stk_res.status_code, status.HTTP_200_OK)
+        stk_item = stk_res.data['items'][0]
+        self.assertEqual(stk_item['rate'], 10.0)
+        self.assertEqual(stk_item['selling_rate'], 12.0)
+        self.assertEqual(stk_item['effective_issue_rate'], 12.0)
+        self.assertEqual(stk_item['total_value'], 940.0)  # 94 remaining * ₹10 cost
+
+    def test_toggling_status_preserves_selling_rate_and_serializer_enforces_rate(self):
+        patch_res = self.client.patch(
+            f'/api/store/items/{self.charge_item.id}/',
+            {'default_status': StoreItemStatus.NON_CHARGE},
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.charge_item.refresh_from_db()
+        self.assertEqual(self.charge_item.selling_rate, Decimal('12.00'))
+        self.assertEqual(self.charge_item.effective_issue_rate, Decimal('10.00'))
+
+        patch_back = self.client.patch(
+            f'/api/store/items/{self.charge_item.id}/',
+            {'default_status': StoreItemStatus.CHARGE},
+            format='json',
+        )
+        self.assertEqual(patch_back.status_code, status.HTTP_200_OK)
+        self.charge_item.refresh_from_db()
+        self.assertEqual(self.charge_item.effective_issue_rate, Decimal('12.00'))
+
+        # Single-issue endpoint also enforces selling_rate and ignores client-supplied rate/cost_rate
+        single_res = self.client.post('/api/store/daily-issues/', {
+            'voucher_no': 'VCH-SR-SINGLE',
+            'issue_date': '2026-12-15',
+            'contractor': str(self.contractor.id),
+            'item': str(self.charge_item.id),
+            'qty': '4.000',
+            'unit': 'No.',
+            'rate': '5.00',
+            'cost_rate': '1.00',
+            'production_unit': str(self.unit.id),
+        }, format='json')
+        self.assertEqual(single_res.status_code, status.HTTP_201_CREATED)
+        created = StoreDailyIssue.objects.get(voucher_no='VCH-SR-SINGLE')
+        self.assertEqual(created.rate, Decimal('12.00'))
+        self.assertEqual(created.cost_rate, Decimal('10.00'))
+        self.assertEqual(created.chargeable_total, Decimal('48.00'))
+
 
 
 

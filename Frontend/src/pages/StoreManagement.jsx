@@ -32,7 +32,7 @@ import ContractorManagerModal from '../components/ContractorManagerModal';
 import StoreTallyExportModal from '../components/StoreTallyExportModal';
 import StorePurchaseRequestModal from '../components/StorePurchaseRequestModal';
 import StoreMaterialInFilterBar, { MaterialInSummaryBadges } from '../components/StoreMaterialInFilterBar';
-import { isStoreChargeable, normalizeStoreChargeStatus } from '../utils/formatters';
+import { isStoreChargeable, normalizeStoreChargeStatus, getStoreSaleRateInfo } from '../utils/formatters';
 
 const getStoreImageUrl = (img) => {
   if (!img) return null;
@@ -958,6 +958,7 @@ export default function StoreManagement() {
           unit: d.data?.unit || 'pcs',
           base_rate: d.data?.base_rate || d.data?.current_rate || 0,
           current_rate: d.data?.current_rate || d.data?.base_rate || 0,
+          selling_rate: d.data?.selling_rate ?? null,
           default_status: normalizeStoreChargeStatus(d.data?.default_status),
         }));
     }
@@ -2556,6 +2557,30 @@ export default function StoreManagement() {
                 options={itemMasterOrderOptions}
               />
               <button
+                type="button"
+                onClick={() => {
+                  setSelectedStatus(prev => prev === 'charge' ? '' : 'charge');
+                  setPageItemMaster(1);
+                }}
+                title="Show only chargeable items to manage contractor selling prices"
+                style={{
+                  padding: '0.45rem 0.85rem',
+                  borderRadius: '8px',
+                  border: selectedStatus === 'charge' ? '1.5px solid #ea580c' : '1px solid #cbd5e1',
+                  backgroundColor: selectedStatus === 'charge' ? '#fff7ed' : '#ffffff',
+                  color: selectedStatus === 'charge' ? '#c2410c' : '#475569',
+                  fontWeight: 700,
+                  fontSize: '0.82rem',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                {selectedStatus === 'charge' ? '✓ Chargeable Only' : 'Chargeable Only'}
+              </button>
+              <button
                 onClick={() => setIsCategoryModalOpen(true)}
                 style={{ padding: '0.5rem 1rem', borderRadius: '8px', border: '1px solid #d6c7b2', backgroundColor: '#faf6f0', color: '#8b5a2b', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
               >
@@ -2589,17 +2614,18 @@ export default function StoreManagement() {
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#334155' }}>Category</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#334155' }}>Unit</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#334155' }}>Master Rate (₹)</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#0284c7' }}>Current Rate (₹)</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#0284c7' }}>Cost Rate (₹)</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#c2410c' }}>Sale Rate (₹)</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#334155' }}>Default Status</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#334155' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
-                  <TableSkeleton rows={8} cols={selectionMode ? 9 : 8} />
+                  <TableSkeleton rows={8} cols={selectionMode ? 10 : 9} />
                 ) : displayItemMaster.length === 0 ? (
                   <tr>
-                    <td colSpan={selectionMode ? 9 : 8} style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
+                    <td colSpan={selectionMode ? 10 : 9} style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
                       {orderItemMaster === 'draft' ? 'No item master drafts saved.' : 'No store items found.'}
                     </td>
                   </tr>
@@ -2657,6 +2683,29 @@ export default function StoreManagement() {
                     <td style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 600 }}>₹ {parseFloat(item.base_rate).toFixed(2)}</td>
                     <td style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#0284c7' }}>
                       ₹ {parseFloat(item.current_rate || item.base_rate).toFixed(2)}
+                    </td>
+                    <td style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                      {isStoreChargeable(item.default_status) ? (() => {
+                        const saleInfo = getStoreSaleRateInfo(item);
+                        return (
+                          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', lineHeight: 1.2 }}>
+                            <span style={{ color: saleInfo.isLoss ? '#dc2626' : '#c2410c' }}>
+                              ₹ {saleInfo.saleRate.toFixed(2)}
+                            </span>
+                            {saleInfo.hasCustomSellingRate ? (
+                              <span style={{ fontSize: '0.67rem', fontWeight: 700, color: saleInfo.isLoss ? '#dc2626' : '#15803d' }}>
+                                {saleInfo.profit >= 0 ? '+' : ''}₹{saleInfo.profit.toFixed(2)}
+                              </span>
+                            ) : (
+                              <span style={{ fontSize: '0.67rem', fontWeight: 600, color: '#94a3b8' }}>
+                                Cost fallback
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })() : (
+                        <span style={{ color: '#94a3b8', fontWeight: 500 }}>—</span>
+                      )}
                     </td>
                     <td style={{ padding: '0.85rem 1rem', textAlign: 'center' }}>
                       {item.isDraft ? (
@@ -2799,15 +2848,26 @@ export default function StoreManagement() {
                   Category: <span style={{ fontWeight: 600, color: '#334155' }}>{item.category_name || '-'}</span> • Unit: <span style={{ fontWeight: 600 }}>{item.unit}</span>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#f8fafc', padding: '0.6rem 0.75rem', borderRadius: '10px', border: '1px solid #f1f5f9', marginBottom: '0.75rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#f8fafc', padding: '0.6rem 0.75rem', borderRadius: '10px', border: '1px solid #f1f5f9', marginBottom: '0.75rem', gap: '0.5rem', flexWrap: 'wrap' }}>
                   <div>
                     <div style={{ fontSize: '0.68rem', color: '#64748b', fontWeight: 600 }}>Master Rate</div>
                     <div style={{ fontSize: '0.92rem', fontWeight: 700, color: '#334155' }}>₹ {parseFloat(item.base_rate).toFixed(2)}</div>
                   </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontSize: '0.68rem', color: '#0284c7', fontWeight: 600 }}>Current Rate</div>
+                  <div style={{ textAlign: isStoreChargeable(item.default_status) ? 'center' : 'right' }}>
+                    <div style={{ fontSize: '0.68rem', color: '#0284c7', fontWeight: 600 }}>Cost Rate</div>
                     <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#0284c7' }}>₹ {parseFloat(item.current_rate || item.base_rate).toFixed(2)}</div>
                   </div>
+                  {isStoreChargeable(item.default_status) && (() => {
+                    const saleInfo = getStoreSaleRateInfo(item);
+                    return (
+                      <div style={{ textAlign: 'right' }}>
+                        <div style={{ fontSize: '0.68rem', color: '#c2410c', fontWeight: 600 }}>Sale Rate</div>
+                        <div style={{ fontSize: '0.95rem', fontWeight: 800, color: saleInfo.isLoss ? '#dc2626' : '#c2410c' }}>
+                          ₹ {saleInfo.saleRate.toFixed(2)}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }} onClick={e => e.stopPropagation()}>

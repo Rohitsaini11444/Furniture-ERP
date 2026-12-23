@@ -407,7 +407,7 @@ def build_matrix_report_data(month_raw='all', contractor_ids=None, production_un
             if iss.status == StoreItemStatus.CHARGE
             else Decimal(str(iss.non_chargeable_total or iss.total_amount or '0.00'))
         ).quantize(Decimal('0.01'))
-        rate_dec = Decimal(str(iss.rate or iss.item.current_rate or iss.item.base_rate or '0.00')).quantize(Decimal('0.01'))
+        rate_dec = Decimal(str(iss.rate or iss.item.effective_issue_rate or '0.00')).quantize(Decimal('0.01'))
 
         if item_id not in items_map:
             items_map[item_id] = {
@@ -415,7 +415,7 @@ def build_matrix_report_data(month_raw='all', contractor_ids=None, production_un
                 'item_code': iss.item.item_code,
                 'item_name': iss.item.item_name,
                 'unit': iss.unit or iss.item.unit or 'pcs',
-                'rate': Decimal(str(iss.item.current_rate or iss.item.base_rate or rate_dec)).quantize(Decimal('0.01')),
+                'rate': Decimal(str(iss.item.effective_issue_rate or rate_dec)).quantize(Decimal('0.01')),
                 'rates_seen': set(),
                 'row_total_qty': Decimal('0.000'),
                 'row_total_amount': Decimal('0.00'),

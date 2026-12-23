@@ -3,7 +3,7 @@ import {
   X, Warehouse, DollarSign, Tag, Weight, AlertTriangle, CheckCircle,
   Package, Edit3, Image as ImageIcon, Maximize2, ShieldAlert, Trash2
 } from 'lucide-react';
-import { isStoreChargeable } from '../utils/formatters';
+import { isStoreChargeable, getStoreSaleRateInfo } from '../utils/formatters';
 
 export default function StoreItemDetailModal({ isOpen, onClose, item, onEdit, onDelete }) {
   const [isZoomed, setIsZoomed] = useState(false);
@@ -337,13 +337,33 @@ export default function StoreItemDetailModal({ isOpen, onClose, item, onEdit, on
 
                   <div>
                     <span style={{ fontSize: '0.75rem', color: '#78716c', fontWeight: 600, textTransform: 'uppercase' }}>
-                      Current Effective Rate
+                      Current Cost Rate
                     </span>
                     <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#8b5a2b', marginTop: '2px' }}>
                       ₹{Number(item.current_rate || item.base_rate || 0).toFixed(2)}
                       <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 500 }}> / {item.unit}</span>
                     </div>
                   </div>
+
+                  {isStoreChargeable(item.default_status) && (() => {
+                    const saleInfo = getStoreSaleRateInfo(item);
+                    return (
+                      <div>
+                        <span style={{ fontSize: '0.75rem', color: '#9a3412', fontWeight: 600, textTransform: 'uppercase' }}>
+                          Contractor Sale Price
+                        </span>
+                        <div style={{ fontSize: '1.1rem', fontWeight: 800, color: saleInfo.isLoss ? '#dc2626' : '#c2410c', marginTop: '2px' }}>
+                          ₹{saleInfo.saleRate.toFixed(2)}
+                          <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 500 }}> / {item.unit}</span>
+                        </div>
+                        <div style={{ fontSize: '0.7rem', fontWeight: 700, color: saleInfo.isLoss ? '#dc2626' : (saleInfo.hasCustomSellingRate ? '#15803d' : '#64748b'), marginTop: '2px' }}>
+                          {saleInfo.hasCustomSellingRate
+                            ? `${saleInfo.profit >= 0 ? '+' : ''}₹${saleInfo.profit.toFixed(2)}${saleInfo.marginPct !== null ? ` (${saleInfo.marginPct >= 0 ? '+' : ''}${saleInfo.marginPct.toFixed(1)}%)` : ''} margin`
+                            : 'Using purchase cost'}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Inventory Balances */}

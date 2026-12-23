@@ -6664,6 +6664,15 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
         store_recipients = get_store_notification_recipients()
         sup_name = instance.supplier.name if instance.supplier else 'Supplier'
         notified_ids = set()
+        margin_warn = ""
+        if (
+            normalize_store_item_status(item.default_status) == StoreItemStatus.CHARGE
+            and item.selling_rate is not None
+            and item.selling_rate > Decimal('0.00')
+            and instance.bill_rate > item.selling_rate
+        ):
+            margin_warn = f" Warning: Purchase cost ₹{instance.bill_rate} exceeds contractor selling price ₹{item.selling_rate}."
+
         for u in store_recipients:
             if u.id in notified_ids:
                 continue
@@ -6671,7 +6680,7 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
             Notification.objects.create(
                 user=u,
                 title="Material Inward Recorded",
-                message=f"Voucher #{instance.voucher_no}: Received {instance.qty} {instance.unit} of {item.item_name} from {sup_name}.",
+                message=f"Voucher #{instance.voucher_no}: Received {instance.qty} {instance.unit} of {item.item_name} from {sup_name}.{margin_warn}",
                 category="inventory",
                 link="/store-management/material-in" if u.role == 'store_manager' else "/store-management"
             )
@@ -6925,11 +6934,24 @@ class StoreMaterialInViewSet(viewsets.ModelViewSet):
 
         store_recipients = get_store_notification_recipients()
         total_qty_sum = sum(rec.qty for rec in created_records)
+        neg_margin_items = []
+        for rec in created_records:
+            s_it = rec.item
+            if (
+                s_it
+                and normalize_store_item_status(s_it.default_status) == StoreItemStatus.CHARGE
+                and s_it.selling_rate is not None
+                and s_it.selling_rate > Decimal('0.00')
+                and rec.bill_rate > s_it.selling_rate
+            ):
+                neg_margin_items.append(f"{s_it.item_name} (cost ₹{rec.bill_rate} > sale ₹{s_it.selling_rate})")
+        bulk_margin_warn = f" Cost exceeds selling price for: {', '.join(neg_margin_items)}." if neg_margin_items else ""
+
         for u in store_recipients:
             Notification.objects.create(
                 user=u,
                 title=f"Material Inward Recorded: Bill #{bill_no}",
-                message=f"Bill #{bill_no}: Received {len(created_records)} items ({total_qty_sum} total units) from {supplier.name} at {production_unit.name}.",
+                message=f"Bill #{bill_no}: Received {len(created_records)} items ({total_qty_sum} total units) from {supplier.name} at {production_unit.name}.{bulk_margin_warn}",
                 category="inventory",
                 link="/store-management"
             )
@@ -7685,8 +7707,10 @@ class StoreDailyIssueViewSet(viewsets.ModelViewSet):
                     r_err['qty'] = f"Insufficient balance in {production_unit.name}. Available: {avail} {s_item.unit}, Total Requested: {current_accum}."
 
             if s_item:
-                rate_dec = Decimal(str(s_item.current_rate or s_item.base_rate or '0.00')).quantize(Decimal('0.01'))
+                rate_dec = s_item.effective_issue_rate
+                cost_rate_dec = Decimal(str(s_item.current_rate or s_item.base_rate or '0.00')).quantize(Decimal('0.01'))
             else:
+                cost_rate_dec = None
                 rate_raw = row.get('rate')
                 rate_dec = Decimal('0.00')
                 if rate_raw is not None and str(rate_raw).strip() != '':
@@ -7714,6 +7738,7 @@ class StoreDailyIssueViewSet(viewsets.ModelViewSet):
                 'qty': qty_dec,
                 'unit': unit_val,
                 'rate': rate_dec,
+                'cost_rate': cost_rate_dec,
                 'status': status_val,
                 'remark': row_remark
             })
@@ -7742,6 +7767,7 @@ class StoreDailyIssueViewSet(viewsets.ModelViewSet):
                 qty_dec = item_entry['qty']
                 unit_val = item_entry['unit']
                 rate_dec = item_entry['rate']
+                cost_rate_dec = item_entry['cost_rate']
                 status_val = item_entry['status']
                 row_remark = item_entry['remark']
 
@@ -7758,6 +7784,7 @@ class StoreDailyIssueViewSet(viewsets.ModelViewSet):
                     qty=qty_dec,
                     unit=unit_val,
                     rate=rate_dec,
+                    cost_rate=cost_rate_dec,
                     status=status_val,
                     production_unit=production_unit,
                     issued_by=request.user,
@@ -8184,6 +8211,8 @@ class StoreStockSummaryView(APIView):
                 'rate': float(rate),
                 'base_rate': float(item.base_rate or 0),
                 'current_rate': float(item.current_rate or item.base_rate or 0),
+                'selling_rate': float(item.selling_rate) if item.selling_rate is not None else None,
+                'effective_issue_rate': float(item.effective_issue_rate),
                 'unit': item.unit,
                 'weight': float(item.weight) if item.weight else None,
                 'image': request.build_absolute_uri(item.image.url) if item.image else None,
