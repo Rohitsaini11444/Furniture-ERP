@@ -28,7 +28,7 @@ function formatDate(dateStr, locale = 'en-GB') {
   }
 }
 
-export default function ContainerSheets() {
+export default function ContainerSheets({ embedded = false }) {
   const navigate = useNavigate();
   const { user, isDispatcher, isAdmin } = useAuth();
   const { lang, setLang, tr } = useVcifLang();
@@ -267,7 +267,8 @@ export default function ContainerSheets() {
           </div>
         )}
 
-        {/* Quick Mobile Panel Switcher */}
+        {/* Quick Mobile Panel Switcher (hidden when inside unified Presentations hub) */}
+        {!embedded && (
         <div style={{
           display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem',
           background: '#e2e8f0', padding: '4px', borderRadius: '14px', marginBottom: '0.9rem',
@@ -285,7 +286,7 @@ export default function ContainerSheets() {
           </button>
           <button
             type="button"
-            onClick={() => navigate('/buyer-master-sheets')}
+            onClick={() => navigate('/presentations?tab=buyer-master')}
             style={{
               padding: '0.6rem 0.5rem', borderRadius: '10px', border: 'none',
               background: 'transparent', color: '#475569', fontWeight: 700, fontSize: '0.84rem',
@@ -295,6 +296,7 @@ export default function ContainerSheets() {
             <Layers size={16} /> {dl('tab_buyer_master', 'Buyer Master')}
           </button>
         </div>
+        )}
 
         {/* Dispatcher Hero + Giant Start Button */}
         <div style={{

@@ -29,7 +29,7 @@ function Login() {
     const result = await login(form.username, form.password);
     if (result.success) {
       if (result.user?.role === 'dispatcher' && (from === '/' || !from)) {
-        navigate('/container-sheets', { replace: true });
+        navigate('/presentations', { replace: true });
       } else {
         navigate(from, { replace: true });
       }

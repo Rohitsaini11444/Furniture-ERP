@@ -462,7 +462,7 @@ export default function ContainerSheetDetail() {
         <AlertTriangle size={36} color="#dc2626" style={{ marginBottom: '0.5rem' }} />
         <h3 style={{ margin: '0 0 0.5rem 0' }}>{ml('cannot_open_title', 'Cannot Open Container Sheet')}</h3>
         <p style={{ color: '#64748b', fontSize: '0.9rem' }}>{errorMsg || ml('cannot_open_default', 'Could not load container sheet.')}</p>
-        <button className="btn-secondary" onClick={() => navigate('/container-sheets')}>{ml('back_to_list', 'Back to List')}</button>
+        <button className="btn-secondary" onClick={() => navigate('/presentations?tab=vcif')}>{ml('back_to_list', 'Back to List')}</button>
       </div>
     );
   }
@@ -516,7 +516,7 @@ export default function ContainerSheetDetail() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
             <button
               type="button"
-              onClick={() => navigate('/container-sheets')}
+              onClick={() => navigate('/presentations?tab=vcif')}
               style={{
                 width: '38px', height: '38px', borderRadius: '10px', border: '1px solid #e2e8f0',
                 background: '#f8fafc', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',

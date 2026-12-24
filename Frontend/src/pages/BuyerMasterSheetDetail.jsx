@@ -541,7 +541,7 @@ export default function BuyerMasterSheetDetail() {
 
   const handleSaveDraft = () => {
     showToast('success', ml('draft_saved_toast', 'Saved as Draft — you can add remaining photos later.'));
-    setTimeout(() => navigate('/buyer-master-sheets'), 600);
+    setTimeout(() => navigate('/presentations?tab=buyer-master'), 600);
   };
 
   const handleJumpToMissing = (poId, catKey) => {
@@ -723,7 +723,7 @@ export default function BuyerMasterSheetDetail() {
         <AlertTriangle size={36} color="#dc2626" style={{ marginBottom: '0.5rem' }} />
         <h3 style={{ margin: '0 0 0.5rem 0' }}>{ml('cannot_open_title', 'Cannot Open Buyer Master Sheet')}</h3>
         <p style={{ color: '#64748b', fontSize: '0.9rem' }}>{errorMsg || ml('cannot_open_default', 'Could not load sheet.')}</p>
-        <button className="btn-secondary" onClick={() => navigate('/buyer-master-sheets')}>{ml('back_to_list', 'Back to List')}</button>
+        <button className="btn-secondary" onClick={() => navigate('/presentations?tab=buyer-master')}>{ml('back_to_list', 'Back to List')}</button>
       </div>
     );
   }
@@ -782,7 +782,7 @@ export default function BuyerMasterSheetDetail() {
         }}>
           <button
             type="button"
-            onClick={() => navigate('/buyer-master-sheets')}
+            onClick={() => navigate('/presentations?tab=buyer-master')}
             style={{
               width: '32px', height: '32px', borderRadius: '9px', border: '1px solid #e2e8f0',
               background: '#f8fafc', display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -852,7 +852,7 @@ export default function BuyerMasterSheetDetail() {
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
               <button
                 type="button"
-                onClick={() => navigate('/buyer-master-sheets')}
+                onClick={() => navigate('/presentations?tab=buyer-master')}
                 style={{
                   width: '38px', height: '38px', borderRadius: '10px', border: '1px solid #e2e8f0',
                   background: '#f8fafc', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',

@@ -23,7 +23,6 @@ import BuyerPIs       from './pages/BuyerPIs';
 import Stock          from './pages/Stock';
 import StockDetails   from './pages/StockDetails';
 import UnitManagement from './pages/UnitManagement';
-import Tools          from './pages/Tools';
 import NotificationsPage from './pages/NotificationsPage';
 import ActiveDevicesPage from './pages/ActiveDevicesPage';
 import VendorManagement from './pages/VendorManagement';
@@ -35,10 +34,9 @@ import StoreMaterialInPage from './pages/StoreMaterialInPage';
 import StoreDailyIssuePage from './pages/StoreDailyIssuePage';
 import TallyPortal from './pages/TallyPortal';
 import AuditTrailPage from './pages/AuditTrailPage';
-import ContainerSheets from './pages/ContainerSheets';
 import ContainerSheetDetail from './pages/ContainerSheetDetail';
-import BuyerMasterSheets from './pages/BuyerMasterSheets';
 import BuyerMasterSheetDetail from './pages/BuyerMasterSheetDetail';
+import Presentations from './pages/Presentations';
 import Breadcrumbs from './components/Breadcrumbs';
 
 import pinkcityLogo from "./assets/pinkcity_logo.png";
@@ -1647,17 +1645,21 @@ function AppLayout() {
               path="/"
               element={
                 <ProtectedRoute>
-                  {isDispatcher ? <Navigate to="/container-sheets" replace /> : <Dashboard />}
+                  {isDispatcher ? <Navigate to="/presentations" replace /> : <Dashboard />}
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/presentations"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'dispatcher', 'supervisor', 'merchant']}>
+                  <Presentations />
                 </ProtectedRoute>
               }
             />
             <Route
               path="/container-sheets"
-              element={
-                <ProtectedRoute allowedRoles={['admin', 'dispatcher', 'supervisor', 'merchant']}>
-                  <ContainerSheets />
-                </ProtectedRoute>
-              }
+              element={<Navigate to="/presentations?tab=vcif" replace />}
             />
             <Route
               path="/container-sheets/:id"
@@ -1669,11 +1671,7 @@ function AppLayout() {
             />
             <Route
               path="/buyer-master-sheets"
-              element={
-                <ProtectedRoute allowedRoles={['admin', 'dispatcher', 'supervisor', 'merchant']}>
-                  <BuyerMasterSheets />
-                </ProtectedRoute>
-              }
+              element={<Navigate to="/presentations?tab=buyer-master" replace />}
             />
             <Route
               path="/buyer-master-sheets/:id"
@@ -1714,9 +1712,6 @@ function AppLayout() {
             <Route path="/stock" element={<ProtectedRoute allowedRoles={['admin', 'supervisor', 'store_manager']}><Stock /></ProtectedRoute>} />
             <Route path="/stock/details/:stageKey" element={<ProtectedRoute allowedRoles={['admin', 'supervisor', 'store_manager']}><StockDetails /></ProtectedRoute>} />
             <Route path="/stock-details/:stageKey" element={<ProtectedRoute allowedRoles={['admin', 'supervisor', 'store_manager']}><StockDetails /></ProtectedRoute>} />
-
-            {/* Tools & Catalog Generators */}
-            <Route path="/tools" element={<ProtectedRoute allowedRoles={['admin']}><Tools /></ProtectedRoute>} />
 
             <Route path="/performa-invoices" element={<ProtectedRoute allowedRoles={['admin']}><BuyerPIs /></ProtectedRoute>} />
             <Route path="/performa-invoices/:id" element={<ProtectedRoute allowedRoles={['admin']}><BuyerPIs /></ProtectedRoute>} />

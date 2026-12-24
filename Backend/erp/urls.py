@@ -15,7 +15,7 @@ from .views import (
     SupplierPOItemViewSet,
     NotificationViewSet,
     StockItemViewSet,
-    GeneratePresentationView, ScanLookupView,
+    ScanLookupView,
     GateInwardReceiptViewSet, SupplierDebitNoteViewSet, SupplierTaxInvoiceViewSet, StockOriginBreakdownView,
     DashboardStatsView,
     ProductionUnitViewSet, BuyerUnitAllocationViewSet, UnitWorkReallocationViewSet, WorkloadReallocationView,
@@ -29,7 +29,7 @@ from .views import (
     StoreExportSelectedView, StoreBulkDeleteView,
     StoreTallyBillsPreviewView, StoreTallyExportXMLView,
     StoreTallyMappingStatusView, StoreTallyMasterTemplateView, StoreTallyMasterImportView,
-    DatabaseRelationshipsPDFView, AuditLogViewSet, HealthCheckView,
+    AuditLogViewSet, HealthCheckView,
     ContainerSheetViewSet, BuyerMasterSheetViewSet,
 )
 
@@ -99,9 +99,8 @@ urlpatterns = [
     path('auth/devices/', ActiveDevicesView.as_view(), name='auth-devices'),
     path('auth/me/', CurrentUserView.as_view(), name='auth-me'),
 
-    # Presentation Generator & QR Scanner Lookup & Stock Breakdown
+    # QR Scanner Lookup & Stock Breakdown
     path('dashboard/stats/', DashboardStatsView.as_view(), name='dashboard-stats'),
-    path('generate-presentation/', GeneratePresentationView.as_view(), name='generate-presentation'),
     path('scan-lookup/', ScanLookupView.as_view(), name='scan-lookup'),
     path('stock/origin-breakdown/', StockOriginBreakdownView.as_view(), name='stock-origin-breakdown'),
     path('production-units/reallocate-work/', WorkloadReallocationView.as_view(), name='workload-reallocate'),
@@ -125,7 +124,6 @@ urlpatterns = [
     path('store/tally/mapping-status/', StoreTallyMappingStatusView.as_view(), name='store-tally-mapping-status'),
     path('store/tally/master-template/', StoreTallyMasterTemplateView.as_view(), name='store-tally-master-template'),
     path('store/tally/import-masters/', StoreTallyMasterImportView.as_view(), name='store-tally-import-masters'),
-    path('tools/database-relationships-pdf/', DatabaseRelationshipsPDFView.as_view(), name='database-relationships-pdf'),
 
     # Router URLs
     path('', include(router.urls)),

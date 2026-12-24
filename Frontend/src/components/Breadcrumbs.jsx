@@ -231,29 +231,29 @@ function getCrumbsForPath(pathname, isAdmin = false) {
   if (pathname === '/tally-portal') {
     return [{ label: 'Tally Operator Portal', path: '/tally-portal' }];
   }
+  if (pathname === '/presentations') {
+    return [{ label: 'Presentations', path: '/presentations' }];
+  }
   if (pathname === '/container-sheets') {
-    return [{ label: 'VCIF Container Sheets', path: '/container-sheets' }];
+    return [{ label: 'Presentations', path: '/presentations?tab=vcif' }];
   }
   if (pathname.startsWith('/container-sheets/')) {
     return [
-      { label: 'VCIF Container Sheets', path: '/container-sheets' },
-      { label: 'Container Inspection Sheet' }
+      { label: 'Presentations', path: '/presentations?tab=vcif' },
+      { label: 'VCIF Container Sheet' }
     ];
   }
   if (pathname === '/buyer-master-sheets') {
-    return [{ label: 'Buyer Master Sheets', path: '/buyer-master-sheets' }];
+    return [{ label: 'Presentations', path: '/presentations?tab=buyer-master' }];
   }
   if (pathname.startsWith('/buyer-master-sheets/')) {
     return [
-      { label: 'Buyer Master Sheets', path: '/buyer-master-sheets' },
-      { label: 'Brand PPT Sheet' }
+      { label: 'Presentations', path: '/presentations?tab=buyer-master' },
+      { label: 'Buyer Master Sheet' }
     ];
   }
 
-  // Admin & Tools
-  if (pathname === '/tools') {
-    return [{ label: 'Presentation & Tools' }];
-  }
+  // Admin
   if (pathname === '/users') {
     return [{ label: 'User Management' }];
   }
