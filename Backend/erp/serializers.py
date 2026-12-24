@@ -3134,6 +3134,7 @@ class StoreMaterialInSerializer(serializers.ModelSerializer):
     item_tally_unit = serializers.CharField(source='item.tally_unit', read_only=True)
     production_unit_name = serializers.SerializerMethodField()
     unit_tally_godown = serializers.CharField(source='production_unit.tally_godown_name', read_only=True)
+    received_by_name = serializers.SerializerMethodField()
     computed_tally_company = serializers.SerializerMethodField()
     computed_tally_voucher_no = serializers.SerializerMethodField()
 
@@ -3156,6 +3157,11 @@ class StoreMaterialInSerializer(serializers.ModelSerializer):
 
     def get_production_unit_name(self, obj):
         return obj.production_unit.name if obj.production_unit else ""
+
+    def get_received_by_name(self, obj):
+        if obj.received_by:
+            return obj.received_by.get_full_name() or obj.received_by.username
+        return ""
 
     def get_computed_tally_company(self, obj):
         from .tally_sync import infer_tally_company
@@ -3197,6 +3203,7 @@ class StoreDailyIssueSerializer(serializers.ModelSerializer):
     item_code = serializers.CharField(source='item.item_code', read_only=True)
     item_name = serializers.CharField(source='item.item_name', read_only=True)
     production_unit_name = serializers.SerializerMethodField()
+    issued_by_name = serializers.SerializerMethodField()
 
     qty = serializers.DecimalField(
         max_digits=12, decimal_places=3, min_value=Decimal('0.001'),
@@ -3214,6 +3221,11 @@ class StoreDailyIssueSerializer(serializers.ModelSerializer):
 
     def get_production_unit_name(self, obj):
         return obj.production_unit.name if obj.production_unit else ""
+
+    def get_issued_by_name(self, obj):
+        if obj.issued_by:
+            return obj.issued_by.get_full_name() or obj.issued_by.username
+        return ""
 
     def to_internal_value(self, data):
         if isinstance(data, dict):
@@ -3651,7 +3663,8 @@ class BuyerMasterSheetListSerializer(serializers.ModelSerializer):
             'created_by', 'created_by_name',
             'submitted_by', 'submitted_by_name', 'submitted_at',
             'last_downloaded_by', 'last_downloaded_by_name', 'last_downloaded_at',
-            'download_count', 'created_at', 'updated_at',
+            'download_count', 'revision_number', 'revision_note', 'revised_at',
+            'created_at', 'updated_at',
         ]
 
     def validate(self, attrs):

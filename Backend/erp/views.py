@@ -10955,6 +10955,18 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
     def categories(self, request):
         return Response({'categories': BUYER_MASTER_SHEET_CATEGORIES})
 
+    def _mark_sheet_modified(self, sheet):
+        """
+        If a submitted, revised, or downloaded sheet is edited (photo/PO changed),
+        automatically move it back to draft so Office never sees a stale status and
+        the editor immediately sees Save Draft / Submit (or Submit Rev).
+        """
+        if sheet.status != BuyerMasterSheetStatus.DRAFT:
+            sheet.status = BuyerMasterSheetStatus.DRAFT
+            sheet.save(update_fields=['status', 'updated_at'])
+        else:
+            sheet.save(update_fields=['updated_at'])
+
     @action(detail=True, methods=['post'], url_path='add-po')
     def add_po(self, request, pk=None):
         sheet = self.get_object()
@@ -10967,7 +10979,7 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
             po_number=po_number,
             sequence_order=max_order + 1,
         )
-        sheet.save(update_fields=['updated_at'])
+        self._mark_sheet_modified(sheet)
         return Response({
             'po': BuyerMasterSheetPOSerializer(po, context={'request': request}).data,
             'sheet': self._serialize_sheet(sheet, request),
@@ -10985,7 +10997,7 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'PO not found on this sheet.'}, status=status.HTTP_404_NOT_FOUND)
         po.po_number = po_number
         po.save(update_fields=['po_number', 'updated_at'])
-        sheet.save(update_fields=['updated_at'])
+        self._mark_sheet_modified(sheet)
         return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['delete', 'post'], url_path='delete-po')
@@ -11003,7 +11015,7 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
         po.delete()
         for img in images:
             _safe_delete_image_file(img)
-        sheet.save(update_fields=['updated_at'])
+        self._mark_sheet_modified(sheet)
         return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'], url_path='upload-photo')
@@ -11051,7 +11063,7 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
                         uploaded_by=request.user,
                     )
                     created_photos.append(photo)
-                sheet.save(update_fields=['updated_at'])
+                self._mark_sheet_modified(sheet)
         except Exception:
             return Response(
                 {'detail': 'Unable to read uploaded image. Please try taking the photo again.'},
@@ -11077,7 +11089,7 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
         old_img = photo.image
         photo.delete()
         _safe_delete_image_file(old_img)
-        sheet.save(update_fields=['updated_at'])
+        self._mark_sheet_modified(sheet)
         return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'], url_path='move-photo')
@@ -11125,37 +11137,114 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
                         other.sequence_order = photo_seq
                         siblings[pos_idx].save(update_fields=['sequence_order'])
                         other.save(update_fields=['sequence_order'])
-            sheet.save(update_fields=['updated_at'])
+            self._mark_sheet_modified(sheet)
 
         return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'], url_path='submit')
     def submit(self, request, pk=None):
         sheet = self.get_object()
-        photo_count = BuyerMasterSheetPhoto.objects.filter(po__sheet=sheet).count()
-        if photo_count == 0:
+        pos = list(sheet.pos.prefetch_related('photos').order_by('sequence_order', 'created_at'))
+        if not pos:
             return Response(
-                {'detail': 'Please upload at least one photo before submitting the Buyer Master Sheet.'},
+                {
+                    'detail': 'Please add at least one PO and upload photos for all 4 sections before submitting.',
+                    'missing': [],
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        sheet.status = BuyerMasterSheetStatus.SUBMITTED
+        missing = []
+        total_photos = 0
+        for po in pos:
+            po_photos = list(po.photos.all())
+            total_photos += len(po_photos)
+            present_cats = {p.category for p in po_photos}
+            missing_cats = [
+                {'key': cat['key'], 'title': cat['title'], 'short_title': cat['short_title']}
+                for cat in BUYER_MASTER_SHEET_CATEGORIES
+                if cat['key'] not in present_cats
+            ]
+            if missing_cats:
+                missing.append({
+                    'po_id': str(po.id),
+                    'po_number': po.po_number,
+                    'categories': missing_cats,
+                })
+
+        if missing:
+            parts = [
+                f"PO # {item['po_number']}: {', '.join(c['title'] for c in item['categories'])}"
+                for item in missing
+            ]
+            return Response(
+                {
+                    'detail': f"Please add missing photos before submitting — {'; '.join(parts)}.",
+                    'missing': missing,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        is_revision = (sheet.download_count or 0) > 0
+        revision_note = str(request.data.get('revision_note') or '').strip()
+        now = timezone.now()
+
+        if is_revision:
+            sheet.status = BuyerMasterSheetStatus.REVISED
+            sheet.revision_number = (sheet.revision_number or 0) + 1
+            sheet.revised_at = now
+            if revision_note:
+                sheet.revision_note = revision_note
+        else:
+            sheet.status = BuyerMasterSheetStatus.SUBMITTED
+
         sheet.submitted_by = request.user
-        sheet.submitted_at = timezone.now()
-        sheet.save(update_fields=['status', 'submitted_by', 'submitted_at', 'updated_at'])
+        sheet.submitted_at = now
+        update_fields = ['status', 'submitted_by', 'submitted_at', 'updated_at']
+        if is_revision:
+            update_fields.extend(['revision_number', 'revised_at', 'revision_note'])
+        sheet.save(update_fields=update_fields)
 
         buyer_label = sheet.buyer.name if sheet.buyer_id and sheet.buyer else 'Buyer'
-        po_list = ', '.join(sheet.pos.values_list('po_number', flat=True))
+        po_list = ', '.join(po.po_number for po in pos)
         submitter_name = request.user.get_full_name() or request.user.username
         office_users = User.objects.filter(role__in=('admin', 'merchant'), is_active=True).exclude(id=request.user.id)
+
+        if is_revision:
+            notif_title = f"Buyer Master Sheet Revised (Rev #{sheet.revision_number})"
+            note_suffix = f" Note: {revision_note}" if revision_note else ""
+            notif_msg = f"{buyer_label} (PO # {po_list}) revised by {submitter_name} with {total_photos} photos.{note_suffix}"
+        else:
+            notif_title = "Buyer Master Sheet Ready"
+            notif_msg = f"{buyer_label} (PO # {po_list}) submitted by {submitter_name} with {total_photos} photos."
+
         for recipient in office_users:
             Notification.objects.create(
                 user=recipient,
-                title="Buyer Master Sheet Ready",
-                message=f"{buyer_label} (PO # {po_list}) submitted by {submitter_name} with {photo_count} photos.",
+                title=notif_title,
+                message=notif_msg,
                 category="orders",
                 link=f"/buyer-master-sheets/{sheet.id}",
             )
+
+        if is_revision:
+            try:
+                from .middleware import get_client_ip, get_user_agent
+                AuditLog.objects.create(
+                    user=request.user,
+                    username=submitter_name,
+                    user_role=request.user.role,
+                    ip_address=get_client_ip(request),
+                    user_agent=(get_user_agent(request) or '')[:500],
+                    action=AuditAction.UPDATE,
+                    module_name="Buyer Master Sheets",
+                    model_name="Buyer Master Sheet",
+                    object_id=str(sheet.id),
+                    object_repr=f"Rev #{sheet.revision_number} — {buyer_label} ({po_list})"[:250],
+                    reason=revision_note or f"Revised sheet submitted after prior download (#{sheet.download_count})",
+                )
+            except Exception:
+                pass
 
         return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
 
@@ -11181,17 +11270,18 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
         po_numbers = list(sheet.pos.order_by('sequence_order', 'created_at').values_list('po_number', flat=True))
         safe_buyer = re.sub(r'[^A-Za-z0-9]+', '_', buyer_raw).strip('_') or 'Buyer'
         safe_pos = '_'.join(re.sub(r'[^A-Za-z0-9]+', '', p) for p in po_numbers if str(p).strip())
+        rev_suffix = f"_Rev{sheet.revision_number}" if (sheet.revision_number or 0) > 0 else ""
         if safe_pos:
             safe_pos = safe_pos[:40]
-            filename = f"Brand_PPT_{safe_buyer}_PO_{safe_pos}.pptx"
+            filename = f"Brand_PPT_{safe_buyer}_PO_{safe_pos}{rev_suffix}.pptx"
         else:
-            filename = f"Brand_PPT_{safe_buyer}.pptx"
+            filename = f"Brand_PPT_{safe_buyer}{rev_suffix}.pptx"
 
         sheet.download_count = (sheet.download_count or 0) + 1
         sheet.last_downloaded_by = request.user
         sheet.last_downloaded_at = timezone.now()
         update_fields = ['download_count', 'last_downloaded_by', 'last_downloaded_at', 'updated_at']
-        if sheet.status == BuyerMasterSheetStatus.SUBMITTED:
+        if sheet.status in (BuyerMasterSheetStatus.SUBMITTED, BuyerMasterSheetStatus.REVISED):
             sheet.status = BuyerMasterSheetStatus.DOWNLOADED
             update_fields.append('status')
         sheet.save(update_fields=update_fields)
@@ -11213,6 +11303,7 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
                     'filename': filename,
                     'po_count': len(po_numbers),
                     'photo_count': BuyerMasterSheetPhoto.objects.filter(po__sheet=sheet).count(),
+                    'revision_number': sheet.revision_number or 0,
                 },
             )
         except Exception:

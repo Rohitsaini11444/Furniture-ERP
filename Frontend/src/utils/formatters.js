@@ -285,3 +285,32 @@ export function getStoreSaleRateInfo(item) {
   };
 }
 
+export function formatContractorDisplay(contractorName, workerName) {
+  const contractor = String(contractorName || '').trim();
+  let worker = String(workerName || '').trim();
+
+  if (worker) {
+    if (contractor) {
+      const escaped = contractor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const prefixRe = new RegExp(`^${escaped}\\s*-\\s*(?:worker\\s+)?`, 'i');
+      if (prefixRe.test(worker)) {
+        worker = worker.replace(prefixRe, '').trim();
+      }
+    }
+    const lowerWorker = worker.toLowerCase();
+    if (
+      !worker ||
+      lowerWorker === 'self' ||
+      lowerWorker === 'none' ||
+      lowerWorker === 'n/a' ||
+      lowerWorker === '-' ||
+      (contractor && lowerWorker === contractor.toLowerCase())
+    ) {
+      worker = '';
+    }
+  }
+
+  if (contractor && worker) return `${contractor} (${worker})`;
+  return contractor || worker || '—';
+}
+

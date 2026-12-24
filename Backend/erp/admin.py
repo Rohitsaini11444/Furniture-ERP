@@ -600,7 +600,7 @@ class BuyerMasterSheetPOInline(admin.TabularInline):
 
 @admin.register(BuyerMasterSheet)
 class BuyerMasterSheetAdmin(BaseModelAdmin):
-    list_display = ['buyer', 'production_unit', 'sheet_date', 'status', 'download_count', 'created_by', 'created_at']
+    list_display = ['buyer', 'production_unit', 'sheet_date', 'status', 'revision_number', 'download_count', 'revised_at', 'created_by', 'created_at']
     list_select_related = ['buyer', 'production_unit', 'created_by']
     list_filter = ['status', 'production_unit', 'sheet_date']
     search_fields = ['buyer__name', 'buyer__code', 'pos__po_number']

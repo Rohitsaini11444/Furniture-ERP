@@ -17,6 +17,7 @@ import { TableSkeleton, CardSkeleton, StatCardsSkeleton } from '../components/Ta
 import StoreRateComparisonModal from '../components/StoreRateComparisonModal';
 import ContractorBillingStatementModal from '../components/ContractorBillingStatementModal';
 import StoreItemDetailModal from '../components/StoreItemDetailModal';
+import StoreEntryDetailModal from '../components/StoreEntryDetailModal';
 import StoreCategoryModal from '../components/StoreCategoryModal';
 import StoreItemMasterModal from '../components/StoreItemMasterModal';
 import StoreRequisitionModal from '../components/StoreRequisitionModal';
@@ -32,7 +33,7 @@ import ContractorManagerModal from '../components/ContractorManagerModal';
 import StoreTallyExportModal from '../components/StoreTallyExportModal';
 import StorePurchaseRequestModal from '../components/StorePurchaseRequestModal';
 import StoreMaterialInFilterBar, { MaterialInSummaryBadges } from '../components/StoreMaterialInFilterBar';
-import { isStoreChargeable, normalizeStoreChargeStatus, getStoreSaleRateInfo } from '../utils/formatters';
+import { isStoreChargeable, normalizeStoreChargeStatus, getStoreSaleRateInfo, formatContractorDisplay } from '../utils/formatters';
 
 const getStoreImageUrl = (img) => {
   if (!img) return null;
@@ -206,6 +207,7 @@ export default function StoreManagement() {
 
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [selectedDetailItem, setSelectedDetailItem] = useState(null);
+  const [selectedLedgerEntry, setSelectedLedgerEntry] = useState(null);
 
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
 
@@ -3107,7 +3109,11 @@ export default function StoreManagement() {
                         }
                         setActiveRowId(prev => prev === rowKey ? null : rowKey);
                       }}
-                      title={row.isDraft ? "Click to resume draft" : "Click to select & highlight row"}
+                      onDoubleClick={() => {
+                        if (row.isDraft) return;
+                        setSelectedLedgerEntry({ type: 'material-in', entry: row });
+                      }}
+                      title={row.isDraft ? "Click to resume draft" : "Click to select & highlight row | Double-click to open full details"}
                       style={{
                         borderBottom: '1px solid #f1f5f9',
                         backgroundColor: isActive ? '#e0f2fe' : 'transparent',
@@ -3266,6 +3272,8 @@ export default function StoreManagement() {
                 onClick={() => {
                   if (row.isDraft) {
                     navigate('/store-management/material-in', { state: { draftData: row.draftData, draftId: row.id } });
+                  } else {
+                    setSelectedLedgerEntry({ type: 'material-in', entry: row });
                   }
                 }}
                 className="store-mobile-card"
@@ -3326,7 +3334,10 @@ export default function StoreManagement() {
                   canVoidVouchers && (
                     <div style={{ marginTop: '0.65rem', textAlign: 'right' }}>
                       <button
-                        onClick={() => handleVoidVoucher('/store/material-in/', row.id, row.bill_no || row.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleVoidVoucher('/store/material-in/', row.id, row.bill_no || row.id);
+                        }}
                         style={{ padding: '4px 10px', borderRadius: '6px', border: '1px solid #fecaca', backgroundColor: '#fef2f2', color: '#dc2626', fontWeight: 700, fontSize: '0.75rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                       >
                         <Trash2 size={13} /> Void Voucher
@@ -3397,8 +3408,7 @@ export default function StoreManagement() {
                 <tr>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#9a3412', whiteSpace: 'nowrap' }}>Date</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#9a3412' }}>Voucher No</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#9a3412' }}>Contractor</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#9a3412' }}>Contractor Person (Worker)</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#9a3412' }}>Contractor (Worker)</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 700, color: '#9a3412' }}>Item</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#9a3412' }}>Qty</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 700, color: '#9a3412' }}>Unit</th>
@@ -3418,10 +3428,10 @@ export default function StoreManagement() {
               </thead>
               <tbody>
                 {loading ? (
-                  <TableSkeleton rows={8} cols={orderDailyIssue === 'draft' ? 13 : (canVoidVouchers ? 13 : 12)} />
+                  <TableSkeleton rows={8} cols={orderDailyIssue === 'draft' ? 12 : (canVoidVouchers ? 12 : 11)} />
                 ) : displayDailyIssues.length === 0 ? (
                   <tr>
-                    <td colSpan={orderDailyIssue === 'draft' ? 13 : (canVoidVouchers ? 13 : 12)} style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
+                    <td colSpan={orderDailyIssue === 'draft' ? 12 : (canVoidVouchers ? 12 : 11)} style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
                       {orderDailyIssue === 'draft' ? 'No daily issue drafts saved.' : 'No daily store issue records found.'}
                     </td>
                   </tr>
@@ -3440,7 +3450,11 @@ export default function StoreManagement() {
                         }
                         setActiveRowId(prev => prev === rowKey ? null : rowKey);
                       }}
-                      title={row.isDraft ? "Click to resume draft" : "Click to select & highlight row"}
+                      onDoubleClick={() => {
+                        if (row.isDraft) return;
+                        setSelectedLedgerEntry({ type: 'daily-issue', entry: row });
+                      }}
+                      title={row.isDraft ? "Click to resume draft" : "Click to select & highlight row | Double-click to open full details"}
                       style={{
                         borderBottom: '1px solid #f1f5f9',
                         backgroundColor: isActive ? '#e0f2fe' : 'transparent',
@@ -3449,8 +3463,9 @@ export default function StoreManagement() {
                     >
                     <td style={{ padding: '0.85rem 1rem', whiteSpace: 'nowrap', color: '#334155' }}>{row.issue_date || '—'}</td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 700, color: '#0f172a' }}>{row.voucher_no}</td>
-                    <td style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>{row.contractor_name}</td>
-                    <td style={{ padding: '0.85rem 1rem', color: '#1e293b' }}>{row.contractor_person_name || 'Self'}</td>
+                    <td style={{ padding: '0.85rem 1rem', fontWeight: 600, color: '#0f172a' }}>
+                      {formatContractorDisplay(row.contractor_name, row.contractor_person_name)}
+                    </td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>{row.item_name}</td>
                     <td style={{ padding: '0.85rem 1rem', textAlign: 'right', fontWeight: 700, color: '#ea580c' }}>{row.qty}</td>
                     <td style={{ padding: '0.85rem 1rem', textAlign: 'center', color: '#64748b' }}>{row.unit}</td>
@@ -3545,6 +3560,8 @@ export default function StoreManagement() {
                 onClick={() => {
                   if (row.isDraft) {
                     navigate('/store-management/daily-issue', { state: { draftData: row.draftData, draftId: row.id } });
+                  } else {
+                    setSelectedLedgerEntry({ type: 'daily-issue', entry: row });
                   }
                 }}
                 className="store-mobile-card"
@@ -3584,11 +3601,8 @@ export default function StoreManagement() {
                 <div style={{ fontSize: '0.75rem', color: '#64748b', marginBottom: '0.2rem' }}>
                   Date: <span style={{ fontWeight: 700, color: '#334155' }}>{row.issue_date || '—'}</span>
                 </div>
-                <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#0f172a', marginBottom: '0.2rem' }}>
-                  Contractor: {row.contractor_name}
-                </div>
-                <div style={{ fontSize: '0.75rem', color: '#64748b', marginBottom: '0.4rem' }}>
-                  Worker Delegate: <span style={{ fontWeight: 700, color: '#8b5a2b' }}>{row.contractor_person_name || 'Self'}</span>
+                <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#0f172a', marginBottom: '0.4rem' }}>
+                  Contractor: {formatContractorDisplay(row.contractor_name, row.contractor_person_name)}
                 </div>
 
                 <h4 style={{ margin: '0 0 0.5rem 0', fontSize: '0.95rem', fontWeight: 800, color: '#0f172a' }}>
@@ -3635,7 +3649,10 @@ export default function StoreManagement() {
                   canVoidVouchers && (
                     <div style={{ marginTop: '0.65rem', textAlign: 'right' }}>
                       <button
-                        onClick={() => handleVoidVoucher('/store/daily-issues/', row.id, row.voucher_no)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleVoidVoucher('/store/daily-issues/', row.id, row.voucher_no);
+                        }}
                         style={{ padding: '4px 10px', borderRadius: '6px', border: '1px solid #fecaca', backgroundColor: '#fef2f2', color: '#dc2626', fontWeight: 700, fontSize: '0.75rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                       >
                         <Trash2 size={13} /> Void Voucher
@@ -5324,6 +5341,21 @@ export default function StoreManagement() {
           setIsItemModalOpen(true);
         }}
         onDelete={handleDeleteStoreItem}
+      />
+
+      <StoreEntryDetailModal
+        isOpen={Boolean(selectedLedgerEntry)}
+        type={selectedLedgerEntry?.type}
+        entry={selectedLedgerEntry?.entry}
+        onClose={() => setSelectedLedgerEntry(null)}
+        canVoid={canVoidVouchers}
+        onVoid={(entry) => {
+          const isIn = selectedLedgerEntry?.type === 'material-in';
+          const endpoint = isIn ? '/store/material-in/' : '/store/daily-issues/';
+          const label = isIn ? (entry.bill_no || entry.voucher_no || entry.id) : entry.voucher_no;
+          setSelectedLedgerEntry(null);
+          handleVoidVoucher(endpoint, entry.id, label);
+        }}
       />
 
       <StoreCategoryModal

@@ -14,6 +14,7 @@ import { useBuyerMasterSheetLang, VcifLangToggle } from '../utils/buyerMasterShe
 const STATUS_META = {
   draft: { label: 'In Progress', bg: '#fef3c7', color: '#b45309', border: '#fde68a' },
   submitted: { label: 'Ready for Download', bg: '#dcfce7', color: '#15803d', border: '#bbf7d0' },
+  revised: { label: 'Revised — Ready', bg: '#ffedd5', color: '#c2410c', border: '#fdba74' },
   downloaded: { label: 'Downloaded', bg: '#e0f2fe', color: '#0369a1', border: '#bae6fd' },
 };
 
@@ -35,7 +36,9 @@ export default function BuyerMasterSheets() {
   const dl = useCallback((key, fallback, vars) => tr(key, fallback, vars, isDispatcher), [tr, isDispatcher]);
   const getStatusLabel = useCallback((status) => {
     const meta = STATUS_META[status] || STATUS_META.draft;
-    const key = status === 'submitted' ? 'status_submitted' : (status === 'downloaded' ? 'status_downloaded' : 'status_draft');
+    const key = status === 'submitted'
+      ? 'status_submitted'
+      : (status === 'revised' ? 'status_revised' : (status === 'downloaded' ? 'status_downloaded' : 'status_draft'));
     return dl(key, meta.label);
   }, [dl]);
 
@@ -205,7 +208,8 @@ export default function BuyerMasterSheets() {
       });
       const safeBuyer = (sheet.buyer_name || 'Buyer').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
       const safePos = (sheet.po_numbers || []).map((p) => String(p).replace(/[^A-Za-z0-9]+/g, '')).filter(Boolean).join('_').slice(0, 40);
-      const filename = safePos ? `Brand_PPT_${safeBuyer || 'Buyer'}_PO_${safePos}.pptx` : `Brand_PPT_${safeBuyer || 'Buyer'}.pptx`;
+      const revSuffix = (sheet.revision_number || 0) > 0 ? `_Rev${sheet.revision_number}` : '';
+      const filename = safePos ? `Brand_PPT_${safeBuyer || 'Buyer'}_PO_${safePos}${revSuffix}.pptx` : `Brand_PPT_${safeBuyer || 'Buyer'}${revSuffix}.pptx`;
       const url = window.URL.createObjectURL(
         new Blob([res.data], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' })
       );
@@ -242,6 +246,7 @@ export default function BuyerMasterSheets() {
 
   const draftCount = sheets.filter((s) => s.status === 'draft').length;
   const readyCount = sheets.filter((s) => s.status === 'submitted').length;
+  const revisedCount = sheets.filter((s) => s.status === 'revised').length;
   const downloadedCount = sheets.filter((s) => s.status === 'downloaded').length;
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const startItem = totalCount === 0 ? 0 : (page - 1) * pageSize + 1;
@@ -564,11 +569,12 @@ export default function BuyerMasterSheets() {
               }}
             />
           </div>
-          <div style={{ display: 'flex', gap: '0.45rem' }}>
+          <div style={{ display: 'flex', gap: '0.4rem' }}>
             {[
               { key: '', label: dl('tab_all', 'All') },
-              { key: 'draft', label: dl('tab_in_progress', 'In Progress') },
-              { key: 'submitted', label: dl('tab_submitted', 'Submitted') },
+              { key: 'draft', label: dl('tab_in_progress', 'Draft') },
+              { key: 'submitted', label: dl('tab_submitted', 'Ready') },
+              { key: 'revised', label: dl('tab_revised', 'Revised') },
             ].map((tab) => (
               <button
                 key={tab.key}
@@ -576,14 +582,15 @@ export default function BuyerMasterSheets() {
                 onClick={() => { setStatusFilter(tab.key); setPage(1); }}
                 style={{
                   flex: 1,
-                  padding: '0.6rem 0.5rem',
+                  padding: '0.52rem 0.3rem',
                   borderRadius: '10px',
-                  border: statusFilter === tab.key ? '2px solid #4f46e5' : '1px solid #e2e8f0',
-                  background: statusFilter === tab.key ? '#eef2ff' : '#ffffff',
-                  color: statusFilter === tab.key ? '#4338ca' : '#475569',
+                  border: statusFilter === tab.key ? (tab.key === 'revised' ? '2px solid #ea580c' : '2px solid #4f46e5') : '1px solid #e2e8f0',
+                  background: statusFilter === tab.key ? (tab.key === 'revised' ? '#fff7ed' : '#eef2ff') : '#ffffff',
+                  color: statusFilter === tab.key ? (tab.key === 'revised' ? '#c2410c' : '#4338ca') : '#475569',
                   fontWeight: 700,
-                  fontSize: '0.84rem',
+                  fontSize: '0.8rem',
                   cursor: 'pointer',
+                  whiteSpace: 'nowrap',
                 }}
               >
                 {tab.label}
@@ -623,8 +630,18 @@ export default function BuyerMasterSheets() {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a' }}>
-                        {s.buyer_name || 'Buyer'}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a' }}>
+                          {s.buyer_name || 'Buyer'}
+                        </span>
+                        {(s.revision_number || 0) > 0 && (
+                          <span style={{
+                            background: '#fff7ed', color: '#c2410c', border: '1px solid #fdba74',
+                            padding: '1px 7px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800,
+                          }}>
+                            Rev #{s.revision_number}
+                          </span>
+                        )}
                       </div>
                       <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>
                         {s.unit_name || dl('no_unit', 'No Unit')} • {formatDate(s.sheet_date, lang === 'hi' ? 'hi-IN' : 'en-GB')}
@@ -634,9 +651,19 @@ export default function BuyerMasterSheets() {
                       background: st.bg, color: st.color, border: `1px solid ${st.border}`,
                       padding: '4px 10px', borderRadius: '999px', fontSize: '0.74rem', fontWeight: 700, whiteSpace: 'nowrap',
                     }}>
-                      {getStatusLabel(s.status)}
+                      {s.status === 'draft' && (s.download_count || 0) > 0
+                        ? dl('editing_rev_short', `Editing Rev #${(s.revision_number || 0) + 1}`, { num: (s.revision_number || 0) + 1 })
+                        : getStatusLabel(s.status)}
                     </span>
                   </div>
+                  {s.revision_note && (
+                    <div style={{
+                      marginTop: '0.5rem', padding: '0.35rem 0.6rem', borderRadius: '8px',
+                      background: '#fff7ed', border: '1px solid #fed7aa', color: '#9a3412', fontSize: '0.74rem',
+                    }}>
+                      {s.revision_note}
+                    </div>
+                  )}
 
                   {/* PO Pills */}
                   {s.po_numbers && s.po_numbers.length > 0 && (
@@ -740,11 +767,12 @@ export default function BuyerMasterSheets() {
       </div>
 
       {/* KPI Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '0.85rem', marginBottom: '1.25rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.85rem', marginBottom: '1.25rem' }}>
         {[
           { label: 'Total Shown', val: totalCount, color: '#4f46e5', icon: <Layers size={18} /> },
           { label: 'In Progress (Factory)', val: draftCount, color: '#d97706', icon: <Clock size={18} /> },
           { label: 'Ready for Download', val: readyCount, color: '#16a34a', icon: <CheckCircle2 size={18} /> },
+          { label: 'Revised (Changes)', val: revisedCount, color: '#ea580c', icon: <AlertCircle size={18} /> },
           { label: 'Brand PPT Downloaded', val: downloadedCount, color: '#0284c7', icon: <PackageCheck size={18} /> },
         ].map((k) => (
           <div key={k.label} style={{
@@ -811,6 +839,7 @@ export default function BuyerMasterSheets() {
             <option value="">All Statuses</option>
             <option value="draft">In Progress</option>
             <option value="submitted">Ready for Download</option>
+            <option value="revised">Revised — Ready</option>
             <option value="downloaded">Downloaded</option>
           </CustomSelect>
         </div>
@@ -864,8 +893,23 @@ export default function BuyerMasterSheets() {
                             )}
                           </div>
                           <div>
-                            <div style={{ fontWeight: 800, color: '#0f172a' }}>{s.buyer_name || '—'}</div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                              <span style={{ fontWeight: 800, color: '#0f172a' }}>{s.buyer_name || '—'}</span>
+                              {(s.revision_number || 0) > 0 && (
+                                <span style={{
+                                  background: '#fff7ed', color: '#c2410c', border: '1px solid #fdba74',
+                                  padding: '1px 6px', borderRadius: '999px', fontSize: '0.67rem', fontWeight: 800,
+                                }}>
+                                  Rev #{s.revision_number}
+                                </span>
+                              )}
+                            </div>
                             {s.buyer_code && <div style={{ fontSize: '0.73rem', color: '#64748b' }}>{s.buyer_code}</div>}
+                            {s.revision_note && (
+                              <div style={{ fontSize: '0.71rem', color: '#9a3412', maxWidth: '220px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={s.revision_note}>
+                                {s.revision_note}
+                              </div>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -889,10 +933,14 @@ export default function BuyerMasterSheets() {
                       </td>
                       <td>
                         <span style={{
-                          background: st.bg, color: st.color, border: `1px solid ${st.border}`,
+                          background: s.status === 'draft' && (s.download_count || 0) > 0 ? '#fff7ed' : st.bg,
+                          color: s.status === 'draft' && (s.download_count || 0) > 0 ? '#c2410c' : st.color,
+                          border: `1px solid ${s.status === 'draft' && (s.download_count || 0) > 0 ? '#fdba74' : st.border}`,
                           padding: '4px 10px', borderRadius: '999px', fontSize: '0.74rem', fontWeight: 700, whiteSpace: 'nowrap',
                         }}>
-                          {st.label}
+                          {s.status === 'draft' && (s.download_count || 0) > 0
+                            ? `Revising Rev #${(s.revision_number || 0) + 1}`
+                            : st.label}
                         </span>
                       </td>
                       <td>

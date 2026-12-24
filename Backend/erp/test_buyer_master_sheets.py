@@ -198,7 +198,27 @@ class BuyerMasterSheetAPITests(APITestCase):
         self.assertEqual(del_po.status_code, status.HTTP_200_OK)
         self.assertEqual(del_po.data['sheet']['po_numbers'], ['790654', '790669'])
 
-        # 4. Submit notifies admin
+        # 4. Submitting while PO2 is missing tags_stickers must be rejected with clear detail & structured list
+        bad_sub = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/submit/')
+        self.assertEqual(bad_sub.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('PO # 790669', bad_sub.data['detail'])
+        self.assertIn('Tags & Stickers on Item', bad_sub.data['detail'])
+        self.assertEqual(bad_sub.data['missing'][0]['po_number'], '790669')
+        self.assertEqual(
+            [c['key'] for c in bad_sub.data['missing'][0]['categories']],
+            ['tags_stickers'],
+        )
+
+        # Upload the missing tags_stickers image on PO2 so all 4 sections are complete
+        miss_file = SimpleUploadedFile('p2_tag.jpg', _make_jpeg_bytes(size=(600, 820), color=(200, 120, 60)), content_type='image/jpeg')
+        miss_up = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/upload-photo/', {
+            'po_id': po2_id,
+            'category': 'tags_stickers',
+            'image': miss_file,
+        }, format='multipart')
+        self.assertEqual(miss_up.status_code, status.HTTP_200_OK)
+
+        # Submit now succeeds and notifies admin
         sub_resp = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/submit/')
         self.assertEqual(sub_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(sub_resp.data['sheet']['status'], BuyerMasterSheetStatus.SUBMITTED)
@@ -238,13 +258,56 @@ class BuyerMasterSheetAPITests(APITestCase):
         # First image is landscape whole item (width > height)
         self.assertGreater(s2_pics[0].width, s2_pics[0].height)
 
-        # Slide 3 (PO 2): pure collage — 3 images, 0 text shapes
+        # Slide 3 (PO 2): pure collage — 4 images, 0 text shapes
         s3_pics = [sh for sh in prs.slides[2].shapes if sh.shape_type == 13]
         s3_texts = [sh for sh in prs.slides[2].shapes if sh.has_text_frame]
-        self.assertEqual(len(s3_pics), 3)
+        self.assertEqual(len(s3_pics), 4)
         self.assertEqual(len(s3_texts), 0)
 
-        # 6. Deleting sheet cleans up image files from disk
+        # 6. Post-download QC revision workflow: even WITHOUT clicking reopen first,
+        # deleting/uploading a photo on a downloaded sheet automatically flips status to draft
+        # while preserving download_count!
+        self.client.force_authenticate(user=self.dispatcher1)
+        rev_file = SimpleUploadedFile('p2_seal_new.jpg', _make_jpeg_bytes(size=(450, 900), color=(30, 180, 60)), content_type='image/jpeg')
+        rev_up = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/upload-photo/', {
+            'po_id': po2_id,
+            'category': 'green_seal',
+            'image': rev_file,
+        }, format='multipart')
+        self.assertEqual(rev_up.status_code, status.HTTP_200_OK)
+        self.assertEqual(rev_up.data['sheet']['status'], BuyerMasterSheetStatus.DRAFT)
+        self.assertEqual(rev_up.data['sheet']['download_count'], 1)
+
+        rev_sub = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/submit/', {
+            'revision_note': 'Updated green seal photo per QC',
+        }, format='json')
+        self.assertEqual(rev_sub.status_code, status.HTTP_200_OK)
+        self.assertEqual(rev_sub.data['sheet']['status'], BuyerMasterSheetStatus.REVISED)
+        self.assertEqual(rev_sub.data['sheet']['revision_number'], 1)
+        self.assertEqual(rev_sub.data['sheet']['revision_note'], 'Updated green seal photo per QC')
+        self.assertIsNotNone(rev_sub.data['sheet']['revised_at'])
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.admin,
+                title='Buyer Master Sheet Revised (Rev #1)',
+                message__icontains='Updated green seal photo per QC',
+            ).exists()
+        )
+        self.assertTrue(AuditLog.objects.filter(object_id=str(sheet.id), action='UPDATE').exists())
+
+        # Admin downloads revised PPTX -> filename gets _Rev1, status becomes downloaded, slide 3 has 5 images
+        self.client.force_authenticate(user=self.admin)
+        exp2 = self.client.get(f'/api/buyer-master-sheets/{sheet_id}/export-pptx/')
+        self.assertEqual(exp2.status_code, status.HTTP_200_OK)
+        self.assertIn('Brand_PPT_Marshalls_TJ_MAXX_PO_790654_790669_Rev1.pptx', exp2['Content-Disposition'])
+        sheet.refresh_from_db()
+        self.assertEqual(sheet.status, BuyerMasterSheetStatus.DOWNLOADED)
+        self.assertEqual(sheet.download_count, 2)
+        self.assertEqual(sheet.revision_number, 1)
+        prs2 = Presentation(io.BytesIO(exp2.content))
+        self.assertEqual(len([sh for sh in prs2.slides[2].shapes if sh.shape_type == 13]), 5)
+
+        # 7. Deleting sheet cleans up image files from disk
         sample_path = BuyerMasterSheetPhoto.objects.filter(po__sheet=sheet).first().image.path
         self.assertTrue(os.path.exists(sample_path))
         del_resp = self.client.delete(f'/api/buyer-master-sheets/{sheet_id}/')

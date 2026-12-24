@@ -2237,6 +2237,7 @@ class ContainerSheetPhoto(models.Model):
 class BuyerMasterSheetStatus(models.TextChoices):
     DRAFT = 'draft', 'In Progress'
     SUBMITTED = 'submitted', 'Ready for Download'
+    REVISED = 'revised', 'Revised (Ready)'
     DOWNLOADED = 'downloaded', 'Downloaded'
 
 
@@ -2301,6 +2302,9 @@ class BuyerMasterSheet(models.Model):
     )
     last_downloaded_at = models.DateTimeField(null=True, blank=True)
     download_count = models.PositiveIntegerField(default=0)
+    revision_number = models.PositiveIntegerField(default=0)
+    revision_note = models.TextField(blank=True, null=True, verbose_name="Revision Note")
+    revised_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
 
