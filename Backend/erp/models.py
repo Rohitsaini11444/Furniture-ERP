@@ -2319,7 +2319,7 @@ class BuyerMasterSheet(models.Model):
 
 
 class BuyerMasterSheetPO(models.Model):
-    """One PO inside a BuyerMasterSheet; corresponds to exactly one photo collage slide in the exported PPT."""
+    """One PO inside a BuyerMasterSheet; contains 1 or more items (each item = 1 slide in the exported PPT)."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     sheet = models.ForeignKey(BuyerMasterSheet, on_delete=models.CASCADE, related_name='pos')
     po_number = models.CharField(max_length=100, db_index=True, verbose_name="PO No.")
@@ -2336,10 +2336,35 @@ class BuyerMasterSheetPO(models.Model):
         return f"PO # {self.po_number}"
 
 
+class BuyerMasterSheetItem(models.Model):
+    """One item inside a PO; corresponds to exactly one photo collage slide in the exported PPT."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    po = models.ForeignKey(BuyerMasterSheetPO, on_delete=models.CASCADE, related_name='items')
+    item_name = models.CharField(max_length=100, default='Item 1', verbose_name="Item Name / Label")
+    sequence_order = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['sequence_order', 'created_at']
+        verbose_name = "Buyer Master Sheet Item"
+        verbose_name_plural = "Buyer Master Sheet Items"
+
+    def __str__(self):
+        return f"{self.po.po_number} — {self.item_name}"
+
+
 class BuyerMasterSheetPhoto(models.Model):
-    """Ordered photo belonging to a specific PO slide and one of the 4 canonical sequence categories."""
+    """Ordered photo belonging to a specific PO item slide and one of the 4 canonical sequence categories."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     po = models.ForeignKey(BuyerMasterSheetPO, on_delete=models.CASCADE, related_name='photos')
+    item = models.ForeignKey(
+        BuyerMasterSheetItem,
+        on_delete=models.CASCADE,
+        related_name='photos',
+        null=True,
+        blank=True,
+    )
     category = models.CharField(
         max_length=30,
         choices=BuyerMasterSheetCategory.choices,
@@ -2358,7 +2383,8 @@ class BuyerMasterSheetPhoto(models.Model):
         verbose_name_plural = "Buyer Master Sheet Photos"
 
     def __str__(self):
-        return f"{self.po.po_number} — {self.get_category_display()} #{self.sequence_order}"
+        item_label = self.item.item_name if self.item_id and self.item else "Item 1"
+        return f"{self.po.po_number} ({item_label}) — {self.get_category_display()} #{self.sequence_order}"
 
 
 # ───────────────────────────── Global Enterprise Audit Trail Model ──────────────────────────────────────

@@ -354,3 +354,179 @@ class BuyerMasterSheetAPITests(APITestCase):
         self.assertGreater(corner_r, 240)
         self.assertGreater(corner_g, 240)
         self.assertGreater(corner_b, 240)
+
+    def test_multi_item_per_po_workflow_and_slide_order(self):
+        # 1. Create sheet with 2 POs (each auto-creates default 'Item 1')
+        self.client.force_authenticate(user=self.dispatcher1)
+        create_resp = self.client.post('/api/buyer-master-sheets/', {
+            'buyer': str(self.buyer.id),
+            'sheet_date': '2026-12-25',
+            'po_numbers': ['790654', '790669'],
+        }, format='json')
+        self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
+        sheet_id = create_resp.data['id']
+        po1 = create_resp.data['pos'][0]
+        po2 = create_resp.data['pos'][1]
+        self.assertEqual(len(po1['items']), 1)
+        self.assertEqual(po1['items'][0]['item_name'], 'Item 1')
+        self.assertEqual(len(po2['items']), 1)
+        self.assertEqual(po2['items'][0]['item_name'], 'Item 1')
+
+        po1_item1_id = po1['items'][0]['id']
+        po2_item1_id = po2['items'][0]['id']
+
+        # 2. Cannot delete the last remaining item in a PO
+        del_last = self.client.delete(
+            f'/api/buyer-master-sheets/{sheet_id}/delete-item/?item_id={po1_item1_id}'
+        )
+        self.assertEqual(del_last.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 3. Add Item 2 to both POs, rename PO1 Item 2, add & delete extra Item 3 on PO2
+        add_p1_i2 = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/add-item/', {
+            'po_id': po1['id'],
+            'item_name': 'Item 2',
+        }, format='json')
+        self.assertEqual(add_p1_i2.status_code, status.HTTP_201_CREATED)
+        po1_item2_id = add_p1_i2.data['item']['id']
+
+        ren_p1_i2 = self.client.patch(f'/api/buyer-master-sheets/{sheet_id}/update-item/', {
+            'item_id': po1_item2_id,
+            'item_name': 'Side Table',
+        }, format='json')
+        self.assertEqual(ren_p1_i2.status_code, status.HTTP_200_OK)
+        self.assertEqual(ren_p1_i2.data['sheet']['pos'][0]['items'][1]['item_name'], 'Side Table')
+
+        add_p2_i2 = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/add-item/', {
+            'po_id': po2['id'],
+        }, format='json')
+        self.assertEqual(add_p2_i2.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(add_p2_i2.data['item']['item_name'], 'Item 2')
+        po2_item2_id = add_p2_i2.data['item']['id']
+
+        add_p2_i3 = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/add-item/', {
+            'po_id': po2['id'],
+            'item_name': 'Temp Item',
+        }, format='json')
+        self.assertEqual(add_p2_i3.status_code, status.HTTP_201_CREATED)
+        po2_item3_id = add_p2_i3.data['item']['id']
+
+        del_p2_i3 = self.client.delete(
+            f'/api/buyer-master-sheets/{sheet_id}/delete-item/?item_id={po2_item3_id}'
+        )
+        self.assertEqual(del_p2_i3.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(del_p2_i3.data['sheet']['pos'][1]['items']), 2)
+
+        # Helper to upload photos for a specific item_id & category
+        def upload_batch(item_id, category, count, color_base):
+            files = [
+                SimpleUploadedFile(
+                    f'{category}_{i}.jpg',
+                    _make_jpeg_bytes(size=(600 + i * 20, 800), color=((color_base + i * 25) % 255, 110, 140)),
+                    content_type='image/jpeg',
+                )
+                for i in range(count)
+            ]
+            resp = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/upload-photo/', {
+                'item_id': item_id,
+                'category': category,
+                'images': files,
+            }, format='multipart')
+            self.assertEqual(resp.status_code, status.HTTP_200_OK)
+            return resp.data['photos']
+
+        # Slide counts: PO1-Item1=4, PO1-Side Table=5, PO2-Item1=6, PO2-Item2=3 (missing carton_stickers)
+        upload_batch(po1_item1_id, 'whole_item', 1, 10)
+        upload_batch(po1_item1_id, 'tags_stickers', 1, 20)
+        upload_batch(po1_item1_id, 'green_seal', 1, 30)
+        upload_batch(po1_item1_id, 'carton_stickers', 1, 40)
+
+        upload_batch(po1_item2_id, 'whole_item', 1, 50)
+        p1_i2_tags = upload_batch(po1_item2_id, 'tags_stickers', 2, 60)
+        upload_batch(po1_item2_id, 'green_seal', 1, 70)
+        upload_batch(po1_item2_id, 'carton_stickers', 1, 80)
+
+        upload_batch(po2_item1_id, 'whole_item', 1, 90)
+        upload_batch(po2_item1_id, 'tags_stickers', 2, 100)
+        upload_batch(po2_item1_id, 'green_seal', 2, 110)
+        upload_batch(po2_item1_id, 'carton_stickers', 1, 120)
+
+        upload_batch(po2_item2_id, 'whole_item', 1, 130)
+        upload_batch(po2_item2_id, 'tags_stickers', 1, 140)
+        upload_batch(po2_item2_id, 'green_seal', 1, 150)
+
+        # 4. Verify move-photo scopes strictly within the item
+        first_tag_id = p1_i2_tags[0]['id']
+        second_tag_id = p1_i2_tags[1]['id']
+        mv_resp = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/move-photo/', {
+            'photo_id': second_tag_id,
+            'direction': 'left',
+        })
+        self.assertEqual(mv_resp.status_code, status.HTTP_200_OK)
+        p1_i2_photos = mv_resp.data['sheet']['pos'][0]['items'][1]['photos']
+        p1_i2_tag_ids = [p['id'] for p in p1_i2_photos if p['category'] == 'tags_stickers']
+        self.assertEqual(p1_i2_tag_ids, [second_tag_id, first_tag_id])
+        # PO1 Item 1 still has its single tag intact
+        p1_i1_tag_ids = [
+            p['id'] for p in mv_resp.data['sheet']['pos'][0]['items'][0]['photos']
+            if p['category'] == 'tags_stickers'
+        ]
+        self.assertEqual(len(p1_i1_tag_ids), 1)
+
+        # 5. Submitting while PO2 Item 2 lacks carton_stickers returns 400 naming PO + Item + category
+        bad_sub = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/submit/')
+        self.assertEqual(bad_sub.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('PO # 790669 (Item 2)', bad_sub.data['detail'])
+        self.assertIn('Carton & Its Stickers', bad_sub.data['detail'])
+        self.assertEqual(len(bad_sub.data['missing']), 1)
+        self.assertEqual(bad_sub.data['missing'][0]['po_number'], '790669')
+        self.assertEqual(bad_sub.data['missing'][0]['item_id'], po2_item2_id)
+        self.assertEqual(bad_sub.data['missing'][0]['item_name'], 'Item 2')
+        self.assertEqual([c['key'] for c in bad_sub.data['missing'][0]['categories']], ['carton_stickers'])
+
+        # 6. Upload 4 carton_stickers photos to PO2 Item 2 -> total 7 photos on Slide 5, 22 overall
+        upload_batch(po2_item2_id, 'carton_stickers', 4, 160)
+
+        list_resp = self.client.get('/api/buyer-master-sheets/')
+        self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
+        rows = list_resp.data['results'] if isinstance(list_resp.data, dict) else list_resp.data
+        row = next(r for r in rows if r['id'] == sheet_id)
+        self.assertEqual(row['item_count'], 4)
+        self.assertEqual(row['photo_count'], 22)
+
+        sub_resp = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/submit/')
+        self.assertEqual(sub_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(sub_resp.data['sheet']['status'], BuyerMasterSheetStatus.SUBMITTED)
+
+        # 7. Admin exports PPTX -> 5 slides in exact order:
+        # Slide 1 = Cover, Slide 2 = PO1-Item1 (4), Slide 3 = PO1-Side Table (5),
+        # Slide 4 = PO2-Item1 (6), Slide 5 = PO2-Item2 (7)
+        self.client.force_authenticate(user=self.admin)
+        exp = self.client.get(f'/api/buyer-master-sheets/{sheet_id}/export-pptx/')
+        self.assertEqual(exp.status_code, status.HTTP_200_OK)
+
+        prs = Presentation(io.BytesIO(exp.content))
+        self.assertEqual(len(prs.slides), 5)
+
+        s1_texts = '\n'.join(sh.text_frame.text for sh in prs.slides[0].shapes if sh.has_text_frame)
+        self.assertIn('Buyer – Marshalls & TJ MAXX', s1_texts)
+        self.assertIn('PO # 790654 & 790669', s1_texts)
+        self.assertIn('Brand PPT', s1_texts)
+        self.assertEqual(len([sh for sh in prs.slides[0].shapes if sh.shape_type == 13]), 0)
+
+        for slide_idx, expected_count in [(1, 4), (2, 5), (3, 6), (4, 7)]:
+            pics = [sh for sh in prs.slides[slide_idx].shapes if sh.shape_type == 13]
+            texts = [sh for sh in prs.slides[slide_idx].shapes if sh.has_text_frame]
+            self.assertEqual(len(pics), expected_count, f'Slide {slide_idx + 1} picture count mismatch')
+            self.assertEqual(len(texts), 0, f'Slide {slide_idx + 1} must have zero text frames')
+
+        audit = AuditLog.objects.filter(object_id=str(sheet_id), action='EXPORT').first()
+        self.assertIsNotNone(audit)
+        self.assertEqual(audit.file_info.get('item_count'), 4)
+        self.assertEqual(audit.file_info.get('slide_count'), 5)
+
+        # 8. Delete sheet cleans up disk files
+        sample_path = BuyerMasterSheetPhoto.objects.filter(po__sheet_id=sheet_id).first().image.path
+        self.assertTrue(os.path.exists(sample_path))
+        del_resp = self.client.delete(f'/api/buyer-master-sheets/{sheet_id}/')
+        self.assertEqual(del_resp.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(os.path.exists(sample_path))

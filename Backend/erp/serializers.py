@@ -20,7 +20,7 @@ from .models import (
     StoreRequisition, StoreStockAdjustment, StorePurchaseRequest, StorePurchaseRequestItem, StorePurchaseRequestItemStatus,
     Notification, AuditLog,
     ContainerSheet, ContainerSheetPhoto, ContainerSheetStatus,
-    BuyerMasterSheet, BuyerMasterSheetPO, BuyerMasterSheetPhoto,
+    BuyerMasterSheet, BuyerMasterSheetPO, BuyerMasterSheetItem, BuyerMasterSheetPhoto,
     BuyerMasterSheetStatus, BuyerMasterSheetCategory,
 )
 from .vcif_constants import (
@@ -3586,7 +3586,7 @@ class BuyerMasterSheetPhotoSerializer(serializers.ModelSerializer):
     class Meta:
         model = BuyerMasterSheetPhoto
         fields = [
-            'id', 'po', 'category', 'category_display', 'sequence_order',
+            'id', 'po', 'item', 'category', 'category_display', 'sequence_order',
             'image', 'notes', 'uploaded_by', 'uploaded_by_name',
             'captured_at', 'updated_at',
         ]
@@ -3597,7 +3597,51 @@ class BuyerMasterSheetPhotoSerializer(serializers.ModelSerializer):
         return ""
 
 
+class BuyerMasterSheetItemSerializer(serializers.ModelSerializer):
+    photos = serializers.SerializerMethodField()
+    photo_count = serializers.SerializerMethodField()
+    category_counts = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BuyerMasterSheetItem
+        fields = [
+            'id', 'po', 'item_name', 'sequence_order',
+            'photo_count', 'category_counts', 'photos',
+            'created_at', 'updated_at',
+        ]
+
+    def _ordered_photos(self, obj):
+        photos = list(obj.photos.all())
+        photos.sort(
+            key=lambda p: (
+                BUYER_MASTER_SHEET_CATEGORY_ORDER.get(p.category, 99),
+                p.sequence_order,
+                p.captured_at,
+            )
+        )
+        return photos
+
+    def get_photos(self, obj):
+        return BuyerMasterSheetPhotoSerializer(
+            self._ordered_photos(obj),
+            many=True,
+            context=self.context,
+        ).data
+
+    def get_photo_count(self, obj):
+        return len(list(obj.photos.all()))
+
+    def get_category_counts(self, obj):
+        counts = {cat['key']: 0 for cat in BUYER_MASTER_SHEET_CATEGORIES}
+        for p in obj.photos.all():
+            if p.category in counts:
+                counts[p.category] += 1
+        return counts
+
+
 class BuyerMasterSheetPOSerializer(serializers.ModelSerializer):
+    items = serializers.SerializerMethodField()
+    item_count = serializers.SerializerMethodField()
     photos = serializers.SerializerMethodField()
     photo_count = serializers.SerializerMethodField()
     category_counts = serializers.SerializerMethodField()
@@ -3606,9 +3650,23 @@ class BuyerMasterSheetPOSerializer(serializers.ModelSerializer):
         model = BuyerMasterSheetPO
         fields = [
             'id', 'sheet', 'po_number', 'sequence_order',
+            'item_count', 'items',
             'photo_count', 'category_counts', 'photos',
             'created_at', 'updated_at',
         ]
+
+    def _ordered_items(self, obj):
+        return sorted(list(obj.items.all()), key=lambda it: (it.sequence_order, it.created_at))
+
+    def get_items(self, obj):
+        return BuyerMasterSheetItemSerializer(
+            self._ordered_items(obj),
+            many=True,
+            context=self.context,
+        ).data
+
+    def get_item_count(self, obj):
+        return len(list(obj.items.all()))
 
     def _ordered_photos(self, obj):
         photos = list(obj.photos.all())
@@ -3650,6 +3708,7 @@ class BuyerMasterSheetListSerializer(serializers.ModelSerializer):
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     po_numbers = serializers.SerializerMethodField()
     po_count = serializers.SerializerMethodField()
+    item_count = serializers.SerializerMethodField()
     photo_count = serializers.SerializerMethodField()
     preview_image = serializers.SerializerMethodField()
 
@@ -3659,7 +3718,7 @@ class BuyerMasterSheetListSerializer(serializers.ModelSerializer):
             'id', 'buyer', 'buyer_name', 'buyer_code',
             'production_unit', 'unit_name', 'unit_code',
             'sheet_date', 'status', 'status_display', 'remarks',
-            'po_numbers', 'po_count', 'photo_count', 'preview_image',
+            'po_numbers', 'po_count', 'item_count', 'photo_count', 'preview_image',
             'created_by', 'created_by_name',
             'submitted_by', 'submitted_by_name', 'submitted_at',
             'last_downloaded_by', 'last_downloaded_by_name', 'last_downloaded_at',
@@ -3714,6 +3773,9 @@ class BuyerMasterSheetListSerializer(serializers.ModelSerializer):
 
     def get_po_count(self, obj):
         return len(list(obj.pos.all()))
+
+    def get_item_count(self, obj):
+        return sum(max(1, len(list(po.items.all()))) for po in obj.pos.all())
 
     def get_photo_count(self, obj):
         return sum(len(list(po.photos.all())) for po in obj.pos.all())

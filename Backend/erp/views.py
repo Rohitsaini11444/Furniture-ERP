@@ -61,7 +61,7 @@ from .models import (
     SupplierPOItemDefectImage, SupplierTaxInvoice, SupplierTaxInvoiceItem,
     UnitWorkReallocation, User, UserSession, AuditLog, AuditAction,
     ContainerSheet, ContainerSheetPhoto, ContainerSheetStatus,
-    BuyerMasterSheet, BuyerMasterSheetPO, BuyerMasterSheetPhoto,
+    BuyerMasterSheet, BuyerMasterSheetPO, BuyerMasterSheetItem, BuyerMasterSheetPhoto,
     BuyerMasterSheetStatus, BuyerMasterSheetCategory,
 )
 from .vcif_constants import (
@@ -127,7 +127,7 @@ from .serializers import (
     UserSessionSerializer, AuditLogSerializer, parse_and_validate_qty,
     ContainerSheetListSerializer, ContainerSheetSerializer, ContainerSheetPhotoSerializer,
     BuyerMasterSheetListSerializer, BuyerMasterSheetSerializer,
-    BuyerMasterSheetPOSerializer, BuyerMasterSheetPhotoSerializer,
+    BuyerMasterSheetPOSerializer, BuyerMasterSheetItemSerializer, BuyerMasterSheetPhotoSerializer,
 )
 
 
@@ -10709,7 +10709,7 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
         qs = (
             BuyerMasterSheet.objects
             .select_related('buyer', 'production_unit', 'created_by', 'submitted_by', 'last_downloaded_by')
-            .prefetch_related('pos', 'pos__photos', 'pos__photos__uploaded_by')
+            .prefetch_related('pos', 'pos__items', 'pos__items__photos', 'pos__items__photos__uploaded_by', 'pos__photos', 'pos__photos__uploaded_by')
             .order_by('-created_at')
         )
 
@@ -10757,7 +10757,7 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
         sheet = (
             BuyerMasterSheet.objects
             .select_related('buyer', 'production_unit', 'created_by', 'submitted_by', 'last_downloaded_by')
-            .prefetch_related('pos', 'pos__photos', 'pos__photos__uploaded_by')
+            .prefetch_related('pos', 'pos__items', 'pos__items__photos', 'pos__items__photos__uploaded_by', 'pos__photos', 'pos__photos__uploaded_by')
             .get(pk=sheet.pk)
         )
         return BuyerMasterSheetSerializer(sheet, context={'request': request}).data
@@ -10796,10 +10796,15 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
         with transaction.atomic():
             sheet = serializer.save(production_unit=unit, created_by=user)
             for idx, po_no in enumerate(cleaned_pos, start=1):
-                BuyerMasterSheetPO.objects.create(
+                po = BuyerMasterSheetPO.objects.create(
                     sheet=sheet,
                     po_number=po_no,
                     sequence_order=idx,
+                )
+                BuyerMasterSheetItem.objects.create(
+                    po=po,
+                    item_name='Item 1',
+                    sequence_order=1,
                 )
 
     def create(self, request, *args, **kwargs):
@@ -10876,6 +10881,11 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
             po_number=po_number,
             sequence_order=max_order + 1,
         )
+        BuyerMasterSheetItem.objects.create(
+            po=po,
+            item_name='Item 1',
+            sequence_order=1,
+        )
         self._mark_sheet_modified(sheet)
         return Response({
             'po': BuyerMasterSheetPOSerializer(po, context={'request': request}).data,
@@ -10915,10 +10925,65 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
         self._mark_sheet_modified(sheet)
         return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
 
+    @action(detail=True, methods=['post'], url_path='add-item')
+    def add_item(self, request, pk=None):
+        sheet = self.get_object()
+        po_id = request.data.get('po_id')
+        po = BuyerMasterSheetPO.objects.filter(sheet=sheet, id=po_id).first()
+        if not po:
+            return Response({'detail': 'PO not found on this sheet.'}, status=status.HTTP_404_NOT_FOUND)
+        max_order = po.items.aggregate(m=Max('sequence_order'))['m'] or 0
+        raw_name = str(request.data.get('item_name') or '').strip()
+        item_name = raw_name or f"Item {max_order + 1}"
+        item = BuyerMasterSheetItem.objects.create(
+            po=po,
+            item_name=item_name,
+            sequence_order=max_order + 1,
+        )
+        self._mark_sheet_modified(sheet)
+        return Response({
+            'item': BuyerMasterSheetItemSerializer(item, context={'request': request}).data,
+            'sheet': self._serialize_sheet(sheet, request),
+        }, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['patch', 'post'], url_path='update-item')
+    def update_item(self, request, pk=None):
+        sheet = self.get_object()
+        item_id = request.data.get('item_id')
+        item_name = str(request.data.get('item_name') or '').strip()
+        if not item_id or not item_name:
+            return Response({'detail': 'item_id and item_name are required.'}, status=status.HTTP_400_BAD_REQUEST)
+        item = BuyerMasterSheetItem.objects.filter(po__sheet=sheet, id=item_id).first()
+        if not item:
+            return Response({'detail': 'Item not found on this sheet.'}, status=status.HTTP_404_NOT_FOUND)
+        item.item_name = item_name
+        item.save(update_fields=['item_name', 'updated_at'])
+        self._mark_sheet_modified(sheet)
+        return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['delete', 'post'], url_path='delete-item')
+    def delete_item(self, request, pk=None):
+        sheet = self.get_object()
+        item_id = request.query_params.get('item_id') or request.data.get('item_id')
+        if not item_id:
+            return Response({'detail': 'item_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        item = BuyerMasterSheetItem.objects.select_related('po').filter(po__sheet=sheet, id=item_id).first()
+        if not item:
+            return Response({'detail': 'Item not found on this sheet.'}, status=status.HTTP_404_NOT_FOUND)
+        if item.po.items.count() <= 1:
+            return Response({'detail': 'A PO must keep at least one item.'}, status=status.HTTP_400_BAD_REQUEST)
+        images = [p.image for p in item.photos.all()]
+        item.delete()
+        for img in images:
+            _safe_delete_image_file(img)
+        self._mark_sheet_modified(sheet)
+        return Response({'sheet': self._serialize_sheet(sheet, request)}, status=status.HTTP_200_OK)
+
     @action(detail=True, methods=['post'], url_path='upload-photo')
     def upload_photo(self, request, pk=None):
         sheet = self.get_object()
         po_id = request.data.get('po_id')
+        item_id = request.data.get('item_id')
         category = (request.data.get('category') or '').strip()
 
         if category not in BUYER_MASTER_SHEET_CATEGORY_MAP:
@@ -10927,9 +10992,20 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        po = BuyerMasterSheetPO.objects.filter(sheet=sheet, id=po_id).first()
-        if not po:
-            return Response({'detail': 'PO not found on this sheet.'}, status=status.HTTP_404_NOT_FOUND)
+        item = None
+        po = None
+        if item_id:
+            item = BuyerMasterSheetItem.objects.select_related('po').filter(po__sheet=sheet, id=item_id).first()
+            if not item:
+                return Response({'detail': 'Item not found on this sheet.'}, status=status.HTTP_404_NOT_FOUND)
+            po = item.po
+        else:
+            po = BuyerMasterSheetPO.objects.filter(sheet=sheet, id=po_id).first()
+            if not po:
+                return Response({'detail': 'PO not found on this sheet.'}, status=status.HTTP_404_NOT_FOUND)
+            item = po.items.order_by('sequence_order', 'created_at').first()
+            if not item:
+                item = BuyerMasterSheetItem.objects.create(po=po, item_name='Item 1', sequence_order=1)
 
         files = request.FILES.getlist('images') or request.FILES.getlist('image')
         if not files:
@@ -10946,13 +11022,14 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
             with transaction.atomic():
                 max_seq = (
                     BuyerMasterSheetPhoto.objects
-                    .filter(po=po, category=category)
+                    .filter(item=item, category=category)
                     .aggregate(m=Max('sequence_order'))['m'] or 0
                 )
                 for idx, uploaded in enumerate(files, start=1):
                     compressed = _compress_uploaded_inspection_image(uploaded)
                     photo = BuyerMasterSheetPhoto.objects.create(
                         po=po,
+                        item=item,
                         category=category,
                         sequence_order=max_seq + idx,
                         image=compressed,
@@ -11001,17 +11078,18 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
         target_category = (request.data.get('target_category') or '').strip()
         direction = (request.data.get('direction') or '').strip().lower()
 
-        photo = BuyerMasterSheetPhoto.objects.select_related('po').filter(po__sheet=sheet, id=photo_id).first()
+        photo = BuyerMasterSheetPhoto.objects.select_related('po', 'item').filter(po__sheet=sheet, id=photo_id).first()
         if not photo:
             return Response({'detail': 'Photo not found.'}, status=status.HTTP_404_NOT_FOUND)
 
+        sibling_filter = {'item': photo.item} if photo.item_id else {'po': photo.po}
         with transaction.atomic():
             if target_category and target_category != photo.category:
                 if target_category not in BUYER_MASTER_SHEET_CATEGORY_MAP:
                     return Response({'detail': 'Invalid target category.'}, status=status.HTTP_400_BAD_REQUEST)
                 max_seq = (
                     BuyerMasterSheetPhoto.objects
-                    .filter(po=photo.po, category=target_category)
+                    .filter(category=target_category, **sibling_filter)
                     .aggregate(m=Max('sequence_order'))['m'] or 0
                 )
                 photo.category = target_category
@@ -11020,7 +11098,7 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
             elif direction in ('left', 'right', 'up', 'down'):
                 siblings = list(
                     BuyerMasterSheetPhoto.objects
-                    .filter(po=photo.po, category=photo.category)
+                    .filter(category=photo.category, **sibling_filter)
                     .order_by('sequence_order', 'captured_at')
                 )
                 # Normalize sequential numbering before swapping
@@ -11046,7 +11124,7 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='submit')
     def submit(self, request, pk=None):
         sheet = self.get_object()
-        pos = list(sheet.pos.prefetch_related('photos').order_by('sequence_order', 'created_at'))
+        pos = list(sheet.pos.prefetch_related('items', 'items__photos', 'photos').order_by('sequence_order', 'created_at'))
         if not pos:
             return Response(
                 {
@@ -11059,25 +11137,42 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
         missing = []
         total_photos = 0
         for po in pos:
-            po_photos = list(po.photos.all())
-            total_photos += len(po_photos)
-            present_cats = {p.category for p in po_photos}
-            missing_cats = [
-                {'key': cat['key'], 'title': cat['title'], 'short_title': cat['short_title']}
-                for cat in BUYER_MASTER_SHEET_CATEGORIES
-                if cat['key'] not in present_cats
-            ]
-            if missing_cats:
+            items = list(po.items.all().order_by('sequence_order', 'created_at'))
+            if not items:
+                item_missing = [
+                    {'key': cat['key'], 'title': cat['title'], 'short_title': cat['short_title']}
+                    for cat in BUYER_MASTER_SHEET_CATEGORIES
+                ]
                 missing.append({
                     'po_id': str(po.id),
                     'po_number': po.po_number,
-                    'categories': missing_cats,
+                    'item_id': None,
+                    'item_name': 'Item 1',
+                    'categories': item_missing,
                 })
+                continue
+            for item in items:
+                item_photos = list(item.photos.all())
+                total_photos += len(item_photos)
+                present_cats = {p.category for p in item_photos}
+                missing_cats = [
+                    {'key': cat['key'], 'title': cat['title'], 'short_title': cat['short_title']}
+                    for cat in BUYER_MASTER_SHEET_CATEGORIES
+                    if cat['key'] not in present_cats
+                ]
+                if missing_cats:
+                    missing.append({
+                        'po_id': str(po.id),
+                        'po_number': po.po_number,
+                        'item_id': str(item.id),
+                        'item_name': item.item_name,
+                        'categories': missing_cats,
+                    })
 
         if missing:
             parts = [
-                f"PO # {item['po_number']}: {', '.join(c['title'] for c in item['categories'])}"
-                for item in missing
+                f"PO # {m['po_number']} ({m['item_name']}): {', '.join(c['title'] for c in m['categories'])}"
+                for m in missing
             ]
             return Response(
                 {
@@ -11162,7 +11257,7 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
         sheet = (
             BuyerMasterSheet.objects
             .select_related('buyer', 'production_unit')
-            .prefetch_related('pos', 'pos__photos')
+            .prefetch_related('pos', 'pos__items', 'pos__items__photos', 'pos__photos')
             .filter(pk=self.get_object().pk)
             .first()
         )
@@ -11204,6 +11299,8 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
                 file_info={
                     'filename': filename,
                     'po_count': len(po_numbers),
+                    'item_count': BuyerMasterSheetItem.objects.filter(po__sheet=sheet).count(),
+                    'slide_count': 1 + BuyerMasterSheetItem.objects.filter(po__sheet=sheet).count(),
                     'photo_count': BuyerMasterSheetPhoto.objects.filter(po__sheet=sheet).count(),
                     'revision_number': sheet.revision_number or 0,
                 },

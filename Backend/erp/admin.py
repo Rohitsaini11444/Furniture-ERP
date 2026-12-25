@@ -50,7 +50,7 @@ from .models import (
     StoreMaterialIn, StoreDailyIssue,
     StoreMaterialReturn, StoreRequisition, StoreStockAdjustment,
     ContainerSheet, ContainerSheetPhoto,
-    BuyerMasterSheet, BuyerMasterSheetPO, BuyerMasterSheetPhoto,
+    BuyerMasterSheet, BuyerMasterSheetPO, BuyerMasterSheetItem, BuyerMasterSheetPhoto,
 )
 
 
@@ -607,6 +607,12 @@ class BuyerMasterSheetAdmin(BaseModelAdmin):
     inlines = [BuyerMasterSheetPOInline]
 
 
+class BuyerMasterSheetItemInline(admin.TabularInline):
+    model = BuyerMasterSheetItem
+    extra = 0
+    readonly_fields = ['created_at', 'updated_at']
+
+
 class BuyerMasterSheetPhotoInline(admin.TabularInline):
     model = BuyerMasterSheetPhoto
     extra = 0
@@ -618,15 +624,23 @@ class BuyerMasterSheetPOAdmin(BaseModelAdmin):
     list_display = ['sheet', 'po_number', 'sequence_order', 'created_at']
     list_select_related = ['sheet', 'sheet__buyer']
     search_fields = ['po_number', 'sheet__buyer__name']
+    inlines = [BuyerMasterSheetItemInline]
+
+
+@admin.register(BuyerMasterSheetItem)
+class BuyerMasterSheetItemAdmin(BaseModelAdmin):
+    list_display = ['po', 'item_name', 'sequence_order', 'created_at']
+    list_select_related = ['po', 'po__sheet', 'po__sheet__buyer']
+    search_fields = ['item_name', 'po__po_number', 'po__sheet__buyer__name']
     inlines = [BuyerMasterSheetPhotoInline]
 
 
 @admin.register(BuyerMasterSheetPhoto)
 class BuyerMasterSheetPhotoAdmin(BaseModelAdmin):
-    list_display = ['po', 'category', 'sequence_order', 'uploaded_by', 'captured_at']
-    list_select_related = ['po', 'po__sheet', 'uploaded_by']
+    list_display = ['po', 'item', 'category', 'sequence_order', 'uploaded_by', 'captured_at']
+    list_select_related = ['po', 'item', 'po__sheet', 'uploaded_by']
     list_filter = ['category']
-    search_fields = ['po__po_number', 'po__sheet__buyer__name']
+    search_fields = ['po__po_number', 'item__item_name', 'po__sheet__buyer__name']
 
 
 # ──────────────────────────────────── Global Audit Log Admin Registration ────────────────────────────────────

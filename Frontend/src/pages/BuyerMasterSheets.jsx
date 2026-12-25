@@ -686,7 +686,7 @@ export default function BuyerMasterSheets({ embedded = false }) {
                       <ImageIcon size={14} color="#4f46e5" /> {dl('photos_label', `${s.photo_count || 0} photos`, { count: s.photo_count || 0 })}
                     </span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                      <Presentation size={14} color="#6366f1" /> {dl('po_slides_label', `${s.po_count || 0} PO slide(s)`, { count: s.po_count || 0 })}
+                      <Presentation size={14} color="#6366f1" /> {dl('po_slides_label', `${(s.item_count || s.po_count || 0) + 1} slides`, { count: (s.item_count || s.po_count || 0) + 1 })}
                     </span>
                   </div>
 
@@ -931,7 +931,7 @@ export default function BuyerMasterSheets({ embedded = false }) {
                       <td style={{ whiteSpace: 'nowrap' }}>{formatDate(s.sheet_date)}</td>
                       <td>
                         <span style={{ fontWeight: 800, color: '#0f172a' }}>{s.photo_count || 0}</span>
-                        <span style={{ color: '#64748b', fontSize: '0.78rem' }}> photos • {(s.po_count || 0) + 1} slides</span>
+                        <span style={{ color: '#64748b', fontSize: '0.78rem' }}> photos • {(s.item_count || s.po_count || 0) + 1} slides</span>
                       </td>
                       <td>
                         <span style={{

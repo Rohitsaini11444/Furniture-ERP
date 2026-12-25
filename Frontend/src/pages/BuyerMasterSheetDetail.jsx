@@ -188,6 +188,7 @@ export default function BuyerMasterSheetDetail() {
   const [toast, setToast] = useState(null);
 
   const [activePoIdx, setActivePoIdx] = useState(0);
+  const [activeItemIdx, setActiveItemIdx] = useState(0);
   const [activeCatIdx, setActiveCatIdx] = useState(0);
   const [viewMode, setViewMode] = useState(() => (isDispatcher ? 'mobile' : (window.innerWidth < 768 ? 'mobile' : 'preview')));
   const isMobileMode = viewMode === 'mobile';
@@ -230,8 +231,12 @@ export default function BuyerMasterSheetDetail() {
   const [poModal, setPoModal] = useState(null); // { mode: 'add'|'edit', poId?, value: '' }
   const [savingPo, setSavingPo] = useState(false);
 
+  // Item Modal (Add / Edit Item within a PO)
+  const [itemModal, setItemModal] = useState(null); // { mode: 'add'|'edit', poId?, itemId?, value: '' }
+  const [savingItem, setSavingItem] = useState(false);
+
   const cameraInputRef = useRef(null);
-  const uploadTargetRef = useRef({ poId: null, category: null });
+  const uploadTargetRef = useRef({ poId: null, itemId: null, category: null });
 
   const showToast = (type, text) => {
     setToast({ type, text });
@@ -279,7 +284,35 @@ export default function BuyerMasterSheetDetail() {
   }, [pos.length, activePoIdx]);
 
   const activePo = pos[activePoIdx] || pos[0] || null;
+  const activeItems = useMemo(() => activePo?.items || [], [activePo]);
+
+  useEffect(() => {
+    if (activeItems.length > 0 && activeItemIdx >= activeItems.length) {
+      setActiveItemIdx(activeItems.length - 1);
+    }
+  }, [activeItems.length, activeItemIdx]);
+
+  const activeItem = activeItems[activeItemIdx] || activeItems[0] || null;
   const activeCategory = categories[activeCatIdx] || categories[0];
+
+  const totalItemsCount = useMemo(
+    () => pos.reduce((acc, po) => acc + Math.max(1, (po.items || []).length), 0),
+    [pos]
+  );
+
+  const getSlideNumberFor = useCallback((poIdx, itemIdx) => {
+    let slide = 2; // Slide 1 is Cover
+    for (let i = 0; i < poIdx; i += 1) {
+      slide += Math.max(1, (pos[i]?.items || []).length);
+    }
+    return slide + itemIdx;
+  }, [pos]);
+
+  const activeSlideNumber = activePo ? getSlideNumberFor(activePoIdx, activeItemIdx) : 2;
+  const activeSlidePhotos = useMemo(
+    () => (activeItem ? (activeItem.photos || []) : (activePo?.photos || [])),
+    [activeItem, activePo]
+  );
 
   // Track natural aspect ratios of all loaded images for faithful Office PPT preview
   useEffect(() => {
@@ -299,15 +332,15 @@ export default function BuyerMasterSheetDetail() {
   const activePoPhotosByCategory = useMemo(() => {
     const grouped = {};
     categories.forEach((c) => { grouped[c.key] = []; });
-    (activePo?.photos || []).forEach((p) => {
+    activeSlidePhotos.forEach((p) => {
       if (!grouped[p.category]) grouped[p.category] = [];
       grouped[p.category].push(p);
     });
     return grouped;
-  }, [activePo, categories]);
+  }, [activeSlidePhotos, categories]);
 
-  const triggerCamera = (poId, category) => {
-    uploadTargetRef.current = { poId, category };
+  const triggerCamera = (poId, itemId, category) => {
+    uploadTargetRef.current = { poId, itemId, category };
     if (cameraInputRef.current) {
       cameraInputRef.current.value = '';
       cameraInputRef.current.click();
@@ -316,10 +349,10 @@ export default function BuyerMasterSheetDetail() {
 
   const handleCameraPicked = (e) => {
     const file = e.target.files?.[0];
-    const { poId, category } = uploadTargetRef.current;
+    const { poId, itemId, category } = uploadTargetRef.current;
     if (!file || !poId || !category) return;
     const previewUrl = URL.createObjectURL(file);
-    setPendingCapture({ poId, category, file, previewUrl, usedDataUrl: false, previewFailed: false });
+    setPendingCapture({ poId, itemId, category, file, previewUrl, usedDataUrl: false, previewFailed: false });
     e.target.value = '';
   };
 
@@ -348,7 +381,24 @@ export default function BuyerMasterSheetDetail() {
     });
   };
 
-  const uploadFilesDirect = async (poId, category, fileList) => {
+  const clearMissingFor = (poId, itemId, category) => {
+    setMissingReport((prev) => {
+      if (!prev?.missing?.length) return null;
+      const nextMissing = prev.missing
+        .map((m) => {
+          const matchesTarget = itemId
+            ? String(m.item_id) === String(itemId)
+            : String(m.po_id) === String(poId);
+          return matchesTarget
+            ? { ...m, categories: m.categories.filter((c) => c.key !== category) }
+            : m;
+        })
+        .filter((m) => m.categories.length > 0);
+      return nextMissing.length ? { ...prev, missing: nextMissing } : null;
+    });
+  };
+
+  const uploadFilesDirect = async (poId, itemId, category, fileList) => {
     const files = Array.from(fileList || []);
     if (!files.length || !poId || !category) return;
     setUploading(true);
@@ -360,6 +410,7 @@ export default function BuyerMasterSheetDetail() {
     try {
       const fd = new FormData();
       fd.append('po_id', poId);
+      if (itemId) fd.append('item_id', itemId);
       fd.append('category', category);
       for (let i = 0; i < files.length; i += 1) {
         if (files.length > 1) {
@@ -374,13 +425,7 @@ export default function BuyerMasterSheetDetail() {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       setSheet(res.data.sheet);
-      setMissingReport((prev) => {
-        if (!prev?.missing?.length) return null;
-        const nextMissing = prev.missing
-          .map((item) => item.po_id === poId ? { ...item, categories: item.categories.filter((c) => c.key !== category) } : item)
-          .filter((item) => item.categories.length > 0);
-        return nextMissing.length ? { ...prev, missing: nextMissing } : null;
-      });
+      clearMissingFor(poId, itemId, category);
       showToast('success', ml('upload_success_toast', `${files.length} photo(s) saved!`, { count: files.length }));
     } catch (err) {
       showToast('error', err.response?.data?.detail || ml('upload_failed', 'Upload failed. Please try again.'));
@@ -390,18 +435,18 @@ export default function BuyerMasterSheetDetail() {
     }
   };
 
-  const handleGalleryPickedFor = (poId, category) => async (e) => {
+  const handleGalleryPickedFor = (poId, itemId, category) => async (e) => {
     const files = Array.from(e.target.files || []);
     e.target.value = '';
     if (!files.length || !poId || !category) return;
-    await uploadFilesDirect(poId, category, files);
+    await uploadFilesDirect(poId, itemId, category, files);
   };
 
   const handleRejectCapture = () => {
     const target = pendingCapture;
     if (pendingCapture?.previewUrl) URL.revokeObjectURL(pendingCapture.previewUrl);
     setPendingCapture(null);
-    if (target) triggerCamera(target.poId, target.category);
+    if (target) triggerCamera(target.poId, target.itemId, target.category);
   };
 
   const handleCancelCapture = () => {
@@ -411,25 +456,20 @@ export default function BuyerMasterSheetDetail() {
 
   const handleConfirmCapture = async () => {
     if (!pendingCapture || uploading) return;
-    const { poId, category, file, previewUrl } = pendingCapture;
+    const { poId, itemId, category, file, previewUrl } = pendingCapture;
     setUploading(true);
     try {
       const compressed = await compressImageFile(file);
       const fd = new FormData();
       fd.append('po_id', poId);
+      if (itemId) fd.append('item_id', itemId);
       fd.append('category', category);
       fd.append('images', compressed, compressed.name || 'photo.jpg');
       const res = await api.post(`/buyer-master-sheets/${id}/upload-photo/`, fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       setSheet(res.data.sheet);
-      setMissingReport((prev) => {
-        if (!prev?.missing?.length) return null;
-        const nextMissing = prev.missing
-          .map((item) => item.po_id === poId ? { ...item, categories: item.categories.filter((c) => c.key !== category) } : item)
-          .filter((item) => item.categories.length > 0);
-        return nextMissing.length ? { ...prev, missing: nextMissing } : null;
-      });
+      clearMissingFor(poId, itemId, category);
       if (previewUrl && previewUrl.startsWith('blob:')) {
         URL.revokeObjectURL(previewUrl);
       }
@@ -484,6 +524,7 @@ export default function BuyerMasterSheetDetail() {
         const res = await api.post(`/buyer-master-sheets/${id}/add-po/`, { po_number: val });
         setSheet(res.data.sheet);
         setActivePoIdx((res.data.sheet.pos || []).length - 1);
+        setActiveItemIdx(0);
         setActiveCatIdx(0);
       } else {
         const res = await api.patch(`/buyer-master-sheets/${id}/update-po/`, {
@@ -514,8 +555,60 @@ export default function BuyerMasterSheetDetail() {
       });
       setSheet(res.data.sheet);
       setActivePoIdx(0);
+      setActiveItemIdx(0);
     } catch (err) {
       showToast('error', err.response?.data?.detail || 'Could not delete PO.');
+    }
+  };
+
+  const handleSaveItemModal = async (e) => {
+    e.preventDefault();
+    const val = (itemModal?.value || '').trim();
+    if (!val) return;
+    setSavingItem(true);
+    try {
+      if (itemModal.mode === 'add') {
+        const res = await api.post(`/buyer-master-sheets/${id}/add-item/`, {
+          po_id: itemModal.poId,
+          item_name: val,
+        });
+        setSheet(res.data.sheet);
+        const updatedPo = (res.data.sheet.pos || []).find((p) => String(p.id) === String(itemModal.poId));
+        if (updatedPo) {
+          setActiveItemIdx(Math.max(0, (updatedPo.items || []).length - 1));
+          setActiveCatIdx(0);
+        }
+      } else {
+        const res = await api.patch(`/buyer-master-sheets/${id}/update-item/`, {
+          item_id: itemModal.itemId,
+          item_name: val,
+        });
+        setSheet(res.data.sheet);
+      }
+      setItemModal(null);
+    } catch (err) {
+      showToast('error', err.response?.data?.detail || 'Could not save item.');
+    } finally {
+      setSavingItem(false);
+    }
+  };
+
+  const handleDeleteItem = async (po, item) => {
+    if ((po.items || []).length <= 1) {
+      showToast('error', ml('cannot_delete_last_item', 'A PO must keep at least one item.'));
+      return;
+    }
+    if (!window.confirm(ml('delete_item_confirm', `Delete "${item.item_name}" from PO # ${po.po_number} and all its photos?`, { item: item.item_name, po: po.po_number }))) {
+      return;
+    }
+    try {
+      const res = await api.delete(`/buyer-master-sheets/${id}/delete-item/`, {
+        params: { item_id: item.id },
+      });
+      setSheet(res.data.sheet);
+      setActiveItemIdx(0);
+    } catch (err) {
+      showToast('error', err.response?.data?.detail || 'Could not delete item.');
     }
   };
 
@@ -524,10 +617,15 @@ export default function BuyerMasterSheetDetail() {
     setTimeout(() => navigate('/presentations?tab=buyer-master'), 600);
   };
 
-  const handleJumpToMissing = (poId, catKey) => {
+  const handleJumpToMissing = (poId, itemId, catKey) => {
     const poIdx = pos.findIndex((p) => String(p.id) === String(poId));
+    if (poIdx >= 0) {
+      setActivePoIdx(poIdx);
+      const poItems = pos[poIdx]?.items || [];
+      const itIdx = itemId ? poItems.findIndex((it) => String(it.id) === String(itemId)) : 0;
+      setActiveItemIdx(itIdx >= 0 ? itIdx : 0);
+    }
     const catIdx = categories.findIndex((c) => c.key === catKey);
-    if (poIdx >= 0) setActivePoIdx(poIdx);
     if (catIdx >= 0) setActiveCatIdx(catIdx);
     setMissingReport(null);
   };
@@ -535,17 +633,32 @@ export default function BuyerMasterSheetDetail() {
   const computeLocalMissing = () => {
     const list = [];
     pos.forEach((po) => {
-      const counts = po.category_counts || {};
-      const missingCats = categories
-        .filter((cat) => !(counts[cat.key] > 0))
-        .map((cat) => ({ key: cat.key, title: cat.title, short_title: cat.short_title }));
-      if (missingCats.length > 0) {
-        list.push({
-          po_id: String(po.id),
-          po_number: po.po_number,
-          categories: missingCats,
-        });
+      const poItems = po.items || [];
+      if (poItems.length === 0) {
+        const counts = po.category_counts || {};
+        const missingCats = categories
+          .filter((cat) => !(counts[cat.key] > 0))
+          .map((cat) => ({ key: cat.key, title: cat.title, short_title: cat.short_title }));
+        if (missingCats.length > 0) {
+          list.push({ po_id: String(po.id), po_number: po.po_number, item_id: null, item_name: 'Item 1', categories: missingCats });
+        }
+        return;
       }
+      poItems.forEach((it) => {
+        const counts = it.category_counts || {};
+        const missingCats = categories
+          .filter((cat) => !(counts[cat.key] > 0))
+          .map((cat) => ({ key: cat.key, title: cat.title, short_title: cat.short_title }));
+        if (missingCats.length > 0) {
+          list.push({
+            po_id: String(po.id),
+            po_number: po.po_number,
+            item_id: String(it.id),
+            item_name: it.item_name,
+            categories: missingCats,
+          });
+        }
+      });
     });
     return list;
   };
@@ -869,7 +982,7 @@ export default function BuyerMasterSheetDetail() {
                     <Calendar size={13} /> {sheet.sheet_date}
                   </span>
                   <span>{formatPoLine(sheet.po_numbers)}</span>
-                  <span>• <strong>{totalPhotos}</strong> photos • <strong>{pos.length + 1}</strong> slides</span>
+                  <span>• <strong>{totalPhotos}</strong> photos • <strong>{totalItemsCount + 1}</strong> slides</span>
                 </div>
               </div>
             </div>
@@ -960,61 +1073,123 @@ export default function BuyerMasterSheetDetail() {
         </div>
       )}
 
-      {/* ── PO Selector Strip (1 PO = 1 Slide) ── */}
+      {/* ── PO & Item Selector Strip (1 Item = 1 Slide) ── */}
       {isMobileMode ? (
-        <div style={{
-          display: 'flex', alignItems: 'center', gap: '0.4rem', overflowX: 'auto',
-          scrollbarWidth: 'none', marginBottom: '0.5rem', paddingBottom: '2px',
-        }}>
-          {pos.map((po, idx) => {
-            const isActive = idx === activePoIdx;
-            const poCounts = po.category_counts || {};
-            const hasMissing = categories.some((c) => !(poCounts[c.key] > 0));
-            return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.38rem', marginBottom: '0.5rem' }}>
+          {/* Row 1: PO Pills */}
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: '0.38rem', overflowX: 'auto',
+            scrollbarWidth: 'none', paddingBottom: '1px',
+          }}>
+            {pos.map((po, idx) => {
+              const isActive = idx === activePoIdx;
+              const poItems = po.items || [];
+              const hasMissing = poItems.length > 0
+                ? poItems.some((it) => categories.some((c) => !((it.category_counts || {})[c.key] > 0)))
+                : categories.some((c) => !((po.category_counts || {})[c.key] > 0));
+              return (
+                <button
+                  key={po.id}
+                  type="button"
+                  onClick={() => { setActivePoIdx(idx); setActiveItemIdx(0); }}
+                  style={{
+                    flexShrink: 0,
+                    display: 'inline-flex', alignItems: 'center', gap: '0.32rem',
+                    padding: '0.4rem 0.72rem', borderRadius: '999px', cursor: 'pointer',
+                    border: isActive ? 'none' : '1px solid #cbd5e1',
+                    background: isActive ? '#4f46e5' : '#ffffff',
+                    color: isActive ? '#ffffff' : '#334155',
+                    fontWeight: 700, fontSize: '0.79rem',
+                  }}
+                >
+                  {hasMissing && (
+                    <span style={{
+                      width: '6px', height: '6px', borderRadius: '50%',
+                      background: isActive ? '#fde047' : '#ef4444', flexShrink: 0,
+                    }} />
+                  )}
+                  <span>PO {po.po_number}</span>
+                  <span style={{
+                    fontSize: '0.68rem', padding: '0 6px', borderRadius: '999px',
+                    background: isActive ? 'rgba(255,255,255,0.24)' : '#f1f5f9',
+                    color: isActive ? '#ffffff' : '#475569',
+                  }}>
+                    {po.photo_count || 0}
+                  </span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setPoModal({ mode: 'add', value: '' })}
+              style={{
+                flexShrink: 0,
+                padding: '0.4rem 0.68rem', borderRadius: '999px',
+                border: '1px solid #c7d2fe', background: '#eef2ff', color: '#4338ca',
+                fontSize: '0.77rem', fontWeight: 800, cursor: 'pointer',
+                display: 'inline-flex', alignItems: 'center', gap: '2px',
+              }}
+            >
+              <Plus size={13} /> PO
+            </button>
+          </div>
+
+          {/* Row 2: Item Pills for Active PO */}
+          {activePo && (
+            <div style={{
+              display: 'flex', alignItems: 'center', gap: '0.35rem', overflowX: 'auto',
+              scrollbarWidth: 'none', paddingBottom: '1px',
+            }}>
+              {activeItems.map((it, itIdx) => {
+                const isActive = itIdx === activeItemIdx;
+                const itMissing = categories.some((c) => !((it.category_counts || {})[c.key] > 0));
+                return (
+                  <button
+                    key={it.id}
+                    type="button"
+                    onClick={() => setActiveItemIdx(itIdx)}
+                    style={{
+                      flexShrink: 0,
+                      display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
+                      padding: '0.3rem 0.65rem', borderRadius: '999px', cursor: 'pointer',
+                      border: isActive ? '1.5px solid #0f766e' : '1px solid #cbd5e1',
+                      background: isActive ? '#f0fdfa' : '#f8fafc',
+                      color: isActive ? '#0f766e' : '#475569',
+                      fontWeight: 700, fontSize: '0.74rem',
+                    }}
+                  >
+                    {itMissing && (
+                      <span style={{
+                        width: '5px', height: '5px', borderRadius: '50%',
+                        background: '#ef4444', flexShrink: 0,
+                      }} />
+                    )}
+                    <span>{it.item_name}</span>
+                    <span style={{
+                      fontSize: '0.66rem', padding: '0 5px', borderRadius: '999px',
+                      background: isActive ? '#ccfbf1' : '#e2e8f0',
+                      color: isActive ? '#0f766e' : '#475569',
+                    }}>
+                      {it.photo_count || 0}
+                    </span>
+                  </button>
+                );
+              })}
               <button
-                key={po.id}
                 type="button"
-                onClick={() => setActivePoIdx(idx)}
+                onClick={() => setItemModal({ mode: 'add', poId: activePo.id, value: `Item ${activeItems.length + 1}` })}
                 style={{
                   flexShrink: 0,
-                  display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
-                  padding: '0.42rem 0.75rem', borderRadius: '999px', cursor: 'pointer',
-                  border: isActive ? 'none' : '1px solid #cbd5e1',
-                  background: isActive ? '#4f46e5' : '#ffffff',
-                  color: isActive ? '#ffffff' : '#334155',
-                  fontWeight: 700, fontSize: '0.8rem',
+                  padding: '0.3rem 0.62rem', borderRadius: '999px',
+                  border: '1px dashed #0f766e', background: '#f0fdfa', color: '#0f766e',
+                  fontSize: '0.73rem', fontWeight: 800, cursor: 'pointer',
+                  display: 'inline-flex', alignItems: 'center', gap: '2px',
                 }}
               >
-                {hasMissing && (
-                  <span style={{
-                    width: '6px', height: '6px', borderRadius: '50%',
-                    background: isActive ? '#fde047' : '#ef4444', flexShrink: 0,
-                  }} />
-                )}
-                <span>PO {po.po_number}</span>
-                <span style={{
-                  fontSize: '0.7rem', padding: '0 6px', borderRadius: '999px',
-                  background: isActive ? 'rgba(255,255,255,0.24)' : '#f1f5f9',
-                  color: isActive ? '#ffffff' : '#475569',
-                }}>
-                  {po.photo_count || 0}
-                </span>
+                <Plus size={12} /> {ml('item_word', 'Item')}
               </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setPoModal({ mode: 'add', value: '' })}
-            style={{
-              flexShrink: 0,
-              padding: '0.42rem 0.7rem', borderRadius: '999px',
-              border: '1px solid #c7d2fe', background: '#eef2ff', color: '#4338ca',
-              fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer',
-              display: 'inline-flex', alignItems: 'center', gap: '2px',
-            }}
-          >
-            <Plus size={13} /> PO
-          </button>
+            </div>
+          )}
         </div>
       ) : (
         <div style={{
@@ -1023,7 +1198,7 @@ export default function BuyerMasterSheetDetail() {
         }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.55rem' }}>
             <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>
-              Slide 1: Cover &nbsp;→&nbsp; {pos.length} PO Slide{pos.length !== 1 ? 's' : ''}
+              Slide 1: Cover &nbsp;→&nbsp; {pos.length} PO{pos.length !== 1 ? 's' : ''} • {totalItemsCount} Item Slide{totalItemsCount !== 1 ? 's' : ''}
             </span>
             <button
               type="button"
@@ -1038,13 +1213,13 @@ export default function BuyerMasterSheetDetail() {
             </button>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.5rem', overflowX: 'auto', paddingBottom: '2px' }}>
+          <div style={{ display: 'flex', gap: '0.5rem', overflowX: 'auto', paddingBottom: '0.45rem' }}>
             {pos.map((po, idx) => {
               const isActive = idx === activePoIdx;
               return (
                 <div
                   key={po.id}
-                  onClick={() => setActivePoIdx(idx)}
+                  onClick={() => { setActivePoIdx(idx); setActiveItemIdx(0); }}
                   style={{
                     flexShrink: 0,
                     display: 'flex', alignItems: 'center', gap: '0.45rem',
@@ -1055,13 +1230,12 @@ export default function BuyerMasterSheetDetail() {
                     fontWeight: 700, fontSize: '0.83rem',
                   }}
                 >
-                  <span style={{ fontSize: '0.7rem', fontWeight: 800, opacity: 0.75 }}>S{idx + 2}</span>
                   <span>PO # {po.po_number}</span>
                   <span style={{
                     fontSize: '0.72rem', padding: '1px 6px', borderRadius: '999px',
                     background: isActive ? '#c7d2fe' : '#e2e8f0',
                   }}>
-                    {po.photo_count || 0}
+                    {(po.items || []).length || 1} item{((po.items || []).length || 1) !== 1 ? 's' : ''}
                   </span>
                   {isActive && (
                     <div style={{ display: 'inline-flex', gap: '2px', marginLeft: '2px' }} onClick={(e) => e.stopPropagation()}>
@@ -1089,6 +1263,79 @@ export default function BuyerMasterSheetDetail() {
               );
             })}
           </div>
+
+          {/* Desktop Item Slides Strip for Active PO */}
+          {activePo && (
+            <div style={{
+              display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap',
+              borderTop: '1px solid #f1f5f9', paddingTop: '0.55rem',
+            }}>
+              <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#64748b', marginRight: '0.2rem' }}>
+                Items in PO # {activePo.po_number}:
+              </span>
+              {activeItems.map((it, itIdx) => {
+                const isActive = itIdx === activeItemIdx;
+                const slideNo = getSlideNumberFor(activePoIdx, itIdx);
+                return (
+                  <div
+                    key={it.id}
+                    onClick={() => setActiveItemIdx(itIdx)}
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: '0.38rem',
+                      padding: '0.36rem 0.72rem', borderRadius: '999px', cursor: 'pointer',
+                      border: isActive ? '2px solid #0f766e' : '1px solid #cbd5e1',
+                      background: isActive ? '#f0fdfa' : '#f8fafc',
+                      color: isActive ? '#0f766e' : '#334155',
+                      fontWeight: 700, fontSize: '0.79rem',
+                    }}
+                  >
+                    <span style={{ fontSize: '0.68rem', fontWeight: 800, opacity: 0.75 }}>S{slideNo}</span>
+                    <span>{it.item_name}</span>
+                    <span style={{
+                      fontSize: '0.7rem', padding: '0 6px', borderRadius: '999px',
+                      background: isActive ? '#ccfbf1' : '#e2e8f0',
+                    }}>
+                      {it.photo_count || 0}
+                    </span>
+                    {isActive && (
+                      <div style={{ display: 'inline-flex', gap: '2px' }} onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => setItemModal({ mode: 'edit', itemId: it.id, value: it.item_name })}
+                          style={{ border: 'none', background: 'transparent', color: '#0f766e', cursor: 'pointer', padding: '1px' }}
+                          title="Rename item"
+                        >
+                          <Edit3 size={12} />
+                        </button>
+                        {activeItems.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteItem(activePo, it)}
+                            style={{ border: 'none', background: 'transparent', color: '#dc2626', cursor: 'pointer', padding: '1px' }}
+                            title="Delete item"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setItemModal({ mode: 'add', poId: activePo.id, value: `Item ${activeItems.length + 1}` })}
+                style={{
+                  padding: '0.32rem 0.68rem', borderRadius: '999px',
+                  border: '1px dashed #0f766e', background: '#f0fdfa', color: '#0f766e',
+                  fontSize: '0.76rem', fontWeight: 800, cursor: 'pointer',
+                  display: 'inline-flex', alignItems: 'center', gap: '2px',
+                }}
+              >
+                <Plus size={13} /> Add Item
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -1156,7 +1403,7 @@ export default function BuyerMasterSheetDetail() {
             <button
               type="button"
               disabled={uploading}
-              onClick={() => triggerCamera(activePo.id, activeCategory.key)}
+              onClick={() => triggerCamera(activePo.id, activeItem?.id, activeCategory.key)}
               style={{
                 padding: '0.68rem 0.6rem', borderRadius: '11px', border: 'none',
                 background: '#4f46e5', color: '#ffffff', fontWeight: 800, fontSize: '0.86rem',
@@ -1182,7 +1429,7 @@ export default function BuyerMasterSheetDetail() {
                 accept="image/*"
                 multiple
                 disabled={uploading}
-                onChange={handleGalleryPickedFor(activePo.id, activeCategory.key)}
+                onChange={handleGalleryPickedFor(activePo.id, activeItem?.id, activeCategory.key)}
                 style={{
                   position: 'absolute', inset: 0, width: '100%', height: '100%',
                   opacity: 0, cursor: uploading ? 'wait' : 'pointer',
@@ -1286,7 +1533,7 @@ export default function BuyerMasterSheetDetail() {
           )}
 
           {/* Compact Step Prev / Next */}
-          {(activeCatIdx > 0 || activeCatIdx < categories.length - 1 || activePoIdx < pos.length - 1) && (
+          {(activeCatIdx > 0 || activeCatIdx < categories.length - 1 || activeItemIdx < activeItems.length - 1 || activePoIdx < pos.length - 1) && (
             <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.65rem' }}>
               {activeCatIdx > 0 && (
                 <button
@@ -1310,10 +1557,22 @@ export default function BuyerMasterSheetDetail() {
                 >
                   {ml('next_step_short', 'Next')} <ChevronRight size={15} />
                 </button>
+              ) : activeItemIdx < activeItems.length - 1 ? (
+                <button
+                  type="button"
+                  onClick={() => { setActiveItemIdx((i) => i + 1); setActiveCatIdx(0); }}
+                  style={{
+                    flex: 1, padding: '0.55rem', borderRadius: '10px', border: '1px solid #0f766e',
+                    background: '#f0fdfa', color: '#0f766e', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '3px',
+                  }}
+                >
+                  {ml('next_item_short', 'Next Item →')}
+                </button>
               ) : activePoIdx < pos.length - 1 ? (
                 <button
                   type="button"
-                  onClick={() => { setActivePoIdx((i) => i + 1); setActiveCatIdx(0); }}
+                  onClick={() => { setActivePoIdx((i) => i + 1); setActiveItemIdx(0); setActiveCatIdx(0); }}
                   style={{
                     flex: 1, padding: '0.55rem', borderRadius: '10px', border: '1px solid #16a34a',
                     background: '#f0fdf4', color: '#15803d', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer',
@@ -1425,22 +1684,22 @@ export default function BuyerMasterSheetDetail() {
               </div>
             </div>
 
-            {/* Active PO Collage Slide Preview */}
+            {/* Active PO Item Collage Slide Preview */}
             <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '14px', padding: '0.9rem' }}>
               <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#475569', marginBottom: '0.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>SLIDE {activePoIdx + 2} PREVIEW — PO # {activePo.po_number} ({activePo.photo_count || 0} photos)</span>
+                <span>SLIDE {activeSlideNumber} PREVIEW — PO # {activePo.po_number}{activeItem ? ` · ${activeItem.item_name}` : ''} ({activeSlidePhotos.length} photos)</span>
               </div>
               <div style={{
                 position: 'relative', width: '100%', aspectRatio: '16 / 9',
                 background: '#ffffff', border: '1px solid #e2e8f0', boxShadow: '0 4px 16px rgba(15,23,42,0.06)',
                 overflow: 'hidden',
               }}>
-                {(activePo.photos || []).length === 0 ? (
+                {activeSlidePhotos.length === 0 ? (
                   <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8', fontSize: '0.9rem' }}>
-                    Upload photos below to preview PO # {activePo.po_number} slide
+                    Upload photos below to preview PO # {activePo.po_number}{activeItem ? ` · ${activeItem.item_name}` : ''} slide
                   </div>
                 ) : (
-                  computeSlideRows(activePo.photos || [], aspectMap).flat().map((item) => (
+                  computeSlideRows(activeSlidePhotos, aspectMap).flat().map((item) => (
                     <img
                       key={item.photo.id}
                       src={item.photo.image}
@@ -1499,7 +1758,7 @@ export default function BuyerMasterSheetDetail() {
                           accept="image/*"
                           multiple
                           disabled={uploading}
-                          onChange={handleGalleryPickedFor(activePo.id, cat.key)}
+                          onChange={handleGalleryPickedFor(activePo.id, activeItem?.id, cat.key)}
                           style={{
                             position: 'absolute', inset: 0, width: '100%', height: '100%',
                             opacity: 0, cursor: uploading ? 'wait' : 'pointer',
@@ -1511,7 +1770,7 @@ export default function BuyerMasterSheetDetail() {
 
                   {photos.length === 0 ? (
                     <div style={{ padding: '1.5rem', textAlign: 'center', color: '#94a3b8', fontSize: '0.85rem' }}>
-                      No photos in "{cat.title}" for PO # {activePo.po_number}.
+                      No photos in "{cat.title}" for PO # {activePo.po_number}{activeItem ? ` · ${activeItem.item_name}` : ''}.
                     </div>
                   ) : (
                     <div style={{
@@ -1710,21 +1969,21 @@ export default function BuyerMasterSheetDetail() {
 
               {missingReport.missing.map((item) => (
                 <div
-                  key={item.po_id}
+                  key={`${item.po_id}_${item.item_id || 'default'}`}
                   style={{
                     background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px',
                     padding: '0.65rem 0.75rem',
                   }}
                 >
                   <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a', marginBottom: '0.45rem' }}>
-                    PO # {item.po_number}
+                    PO # {item.po_number}{item.item_name ? ` — ${item.item_name}` : ''}
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
                     {item.categories.map((cat) => (
                       <button
                         key={cat.key}
                         type="button"
-                        onClick={() => handleJumpToMissing(item.po_id, cat.key)}
+                        onClick={() => handleJumpToMissing(item.po_id, item.item_id, cat.key)}
                         style={{
                           padding: '0.36rem 0.7rem', borderRadius: '999px',
                           border: '1px solid #fca5a5', background: '#fef2f2', color: '#b91c1c',
@@ -1904,6 +2163,55 @@ export default function BuyerMasterSheetDetail() {
         document.body
       )}
 
+      {/* ── Add / Edit Item Modal ── */}
+      {itemModal && createPortal(
+        <div
+          className="modal-overlay"
+          style={{ zIndex: 999999, position: 'fixed', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}
+          onClick={() => setItemModal(null)}
+        >
+          <div className="modal-content" style={{ maxWidth: '380px', width: '100%', borderRadius: '16px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header" style={{ padding: '0.8rem 1rem' }}>
+              <h2 style={{ margin: 0, fontSize: '1rem' }}>
+                {itemModal.mode === 'add' ? ml('add_item_title', 'Add Item (New Slide)') : ml('edit_item_title', 'Rename Item')}
+              </h2>
+              <button type="button" className="modal-close" onClick={() => setItemModal(null)}><X size={18} /></button>
+            </div>
+            <form onSubmit={handleSaveItemModal} style={{ padding: '0.9rem 1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>
+                  {ml('item_name_label', 'Item Name / Label *')}
+                </label>
+                <input
+                  type="text"
+                  value={itemModal.value}
+                  onChange={(e) => setItemModal((p) => ({ ...p, value: e.target.value }))}
+                  placeholder="e.g. Item 2 / Bench"
+                  autoFocus
+                  required
+                  style={{
+                    width: '100%', height: '42px', padding: '0 0.75rem', borderRadius: '10px',
+                    border: '1.5px solid #cbd5e1', fontSize: '16px', fontWeight: 700, boxSizing: 'border-box',
+                  }}
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                <button type="button" className="btn-secondary" onClick={() => setItemModal(null)}>{ml('cancel', 'Cancel')}</button>
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={savingItem}
+                  style={{ backgroundColor: '#0f766e', borderColor: '#0f766e', fontWeight: 700 }}
+                >
+                  {savingItem ? ml('saving', 'Saving...') : ml('save_changes', 'Save')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>,
+        document.body
+      )}
+
       {/* ── Edit Metadata Modal ── */}
       {showEditModal && createPortal(
         <div
@@ -1976,33 +2284,66 @@ export default function BuyerMasterSheetDetail() {
                       <div
                         key={po.id}
                         style={{
-                          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                          padding: '0.38rem 0.6rem', borderRadius: '9px', background: '#f8fafc', border: '1px solid #e2e8f0',
+                          display: 'flex', flexDirection: 'column', gap: '0.3rem',
+                          padding: '0.45rem 0.6rem', borderRadius: '9px', background: '#f8fafc', border: '1px solid #e2e8f0',
                         }}
                       >
-                        <span style={{ fontSize: '0.84rem', fontWeight: 700, color: '#0f172a' }}>
-                          PO # {po.po_number} <span style={{ color: '#64748b', fontWeight: 500, fontSize: '0.75rem' }}>({po.photo_count || 0})</span>
-                        </span>
-                        <div style={{ display: 'flex', gap: '4px' }}>
-                          <button
-                            type="button"
-                            onClick={() => { setShowEditModal(false); setPoModal({ mode: 'edit', poId: po.id, value: po.po_number }); }}
-                            style={{ padding: '4px 6px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', color: '#4338ca', cursor: 'pointer', display: 'flex' }}
-                            title={ml('edit_po_title', 'Edit PO')}
-                          >
-                            <Edit3 size={13} />
-                          </button>
-                          {pos.length > 1 && (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <span style={{ fontSize: '0.84rem', fontWeight: 700, color: '#0f172a' }}>
+                            PO # {po.po_number} <span style={{ color: '#64748b', fontWeight: 500, fontSize: '0.75rem' }}>({po.photo_count || 0})</span>
+                          </span>
+                          <div style={{ display: 'flex', gap: '4px' }}>
                             <button
                               type="button"
-                              onClick={() => handleDeletePo(po)}
-                              style={{ padding: '4px 6px', borderRadius: '6px', border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', cursor: 'pointer', display: 'flex' }}
-                              title="Delete PO"
+                              onClick={() => { setShowEditModal(false); setPoModal({ mode: 'edit', poId: po.id, value: po.po_number }); }}
+                              style={{ padding: '4px 6px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', color: '#4338ca', cursor: 'pointer', display: 'flex' }}
+                              title={ml('edit_po_title', 'Edit PO')}
                             >
-                              <Trash2 size={13} />
+                              <Edit3 size={13} />
                             </button>
-                          )}
+                            {pos.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePo(po)}
+                                style={{ padding: '4px 6px', borderRadius: '6px', border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', cursor: 'pointer', display: 'flex' }}
+                                title="Delete PO"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
+                          </div>
                         </div>
+                        {(po.items || []).length > 0 && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', paddingLeft: '0.55rem', borderLeft: '2px solid #cbd5e1' }}>
+                            {(po.items || []).map((it) => (
+                              <div key={it.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.78rem' }}>
+                                <span style={{ color: '#334155', fontWeight: 600 }}>
+                                  {it.item_name} <span style={{ color: '#64748b', fontWeight: 400 }}>({it.photo_count || 0})</span>
+                                </span>
+                                <div style={{ display: 'flex', gap: '3px' }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => { setShowEditModal(false); setItemModal({ mode: 'edit', itemId: it.id, value: it.item_name }); }}
+                                    style={{ padding: '2px 5px', borderRadius: '5px', border: '1px solid #cbd5e1', background: '#fff', color: '#0f766e', cursor: 'pointer', display: 'flex' }}
+                                    title={ml('edit_item_title', 'Rename item')}
+                                  >
+                                    <Edit3 size={11} />
+                                  </button>
+                                  {(po.items || []).length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteItem(po, it)}
+                                      style={{ padding: '2px 5px', borderRadius: '5px', border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', cursor: 'pointer', display: 'flex' }}
+                                      title="Delete item"
+                                    >
+                                      <Trash2 size={11} />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

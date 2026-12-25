@@ -136,6 +136,13 @@ const HI_TEXT = {
   revised_toast: 'बदलाव (Rev #{num}) सबमिट हो गए! ऑफिस को नया नोटिस मिल गया।',
   reopen_revise_toast: 'बदलाव के लिए खोला गया — फ़ोटो बदलकर "बदलाव सबमिट" दबाएं।',
   editing_rev_short: 'Rev #{num} में बदलाव',
+  item_word: 'आइटम',
+  add_item_title: 'नया आइटम जोड़ें (नई स्लाइड)',
+  edit_item_title: 'आइटम का नाम बदलें',
+  item_name_label: 'आइटम का नाम *',
+  next_item_short: 'अगला आइटम →',
+  cannot_delete_last_item: 'हर PO में कम से कम एक आइटम रहना ज़रूरी है।',
+  delete_item_confirm: 'PO # {po} से "{item}" और इसकी सभी फ़ोटो हटाएं?',
 };
 
 const HI_CATEGORIES = {

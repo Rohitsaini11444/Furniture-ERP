@@ -325,7 +325,9 @@ def generate_buyer_master_sheet_pptx_bytes(sheet):
     """
     Generates the exact-design Brand PPT (.pptx) bytes for a BuyerMasterSheet instance.
     Slide 1: White cover slide (Buyer – Name / PO # ... / Brand PPT)
-    Slides 2..N: One pure-white photo collage slide per PO, images ordered strictly as:
+    Slides 2..N: One pure-white photo collage slide per PO Item, in order:
+                 PO1-Item1, PO1-Item2, PO2-Item1, PO2-Item2, ...
+                 Images on each slide are ordered strictly as:
                  whole_item -> tags_stickers -> green_seal -> carton_stickers
     """
     prs = Presentation()
@@ -340,15 +342,29 @@ def generate_buyer_master_sheet_pptx_bytes(sheet):
     _add_cover_slide(prs, blank_layout, buyer_name, po_numbers)
 
     for po in pos:
-        photos = list(po.photos.all())
-        photos.sort(
-            key=lambda p: (
-                BUYER_MASTER_SHEET_CATEGORY_ORDER.get(p.category, 99),
-                p.sequence_order,
-                p.captured_at,
+        items = list(po.items.all().order_by('sequence_order', 'created_at')) if hasattr(po, 'items') else []
+        if items:
+            for item in items:
+                photos = list(item.photos.all())
+                photos.sort(
+                    key=lambda p: (
+                        BUYER_MASTER_SHEET_CATEGORY_ORDER.get(p.category, 99),
+                        p.sequence_order,
+                        p.captured_at,
+                    )
+                )
+                slide_label = f"{po.po_number} ({item.item_name})" if po.po_number else item.item_name
+                _add_po_collage_slide(prs, blank_layout, slide_label, photos)
+        else:
+            photos = list(po.photos.all())
+            photos.sort(
+                key=lambda p: (
+                    BUYER_MASTER_SHEET_CATEGORY_ORDER.get(p.category, 99),
+                    p.sequence_order,
+                    p.captured_at,
+                )
             )
-        )
-        _add_po_collage_slide(prs, blank_layout, po.po_number, photos)
+            _add_po_collage_slide(prs, blank_layout, po.po_number, photos)
 
     buf = BytesIO()
     prs.save(buf)
