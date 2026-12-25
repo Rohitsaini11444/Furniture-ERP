@@ -82,7 +82,12 @@ def _prepare_image_stream(photo_obj, max_dim=1600):
     try:
         pil_img = PILImage.open(raw_source)
         pil_img = ImageOps.exif_transpose(pil_img)
-        if pil_img.mode != 'RGB':
+        if pil_img.mode in ('RGBA', 'LA') or (pil_img.mode == 'P' and 'transparency' in pil_img.info):
+            rgba = pil_img.convert('RGBA')
+            bg = PILImage.new('RGB', rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.split()[3])
+            pil_img = bg
+        elif pil_img.mode != 'RGB':
             pil_img = pil_img.convert('RGB')
         if pil_img.width <= 0 or pil_img.height <= 0:
             return None, None

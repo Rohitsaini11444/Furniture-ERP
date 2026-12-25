@@ -10,6 +10,7 @@ import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 import CustomSelect from '../components/CustomSelect';
 import { useBuyerMasterSheetLang, VcifLangToggle } from '../utils/buyerMasterSheetI18n';
+import { compressImageFile } from '../utils/safeImageCompress';
 
 const STATUS_META = {
   draft: { label: 'In Progress', bg: '#fef3c7', color: '#b45309', border: '#fde68a' },
@@ -176,56 +177,6 @@ function computeSlideRows(photos, aspectMap) {
   return placements;
 }
 
-/**
- * Client-side canvas compression keeps mobile uploads fast over Cloudflare Tunnel.
- */
-async function compressImageFile(file, maxDim = 1500, quality = 0.85) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    const objectUrl = URL.createObjectURL(file);
-    img.onload = () => {
-      try {
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          if (width >= height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
-          }
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, width, height);
-        canvas.toBlob(
-          (blob) => {
-            URL.revokeObjectURL(objectUrl);
-            if (blob) {
-              const safeName = (file.name || 'photo').replace(/\.[^.]+$/, '') + '.jpg';
-              resolve(new File([blob], safeName, { type: 'image/jpeg' }));
-            } else {
-              resolve(file);
-            }
-          },
-          'image/jpeg',
-          quality
-        );
-      } catch {
-        URL.revokeObjectURL(objectUrl);
-        resolve(file);
-      }
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      resolve(file);
-    };
-    img.src = objectUrl;
-  });
-}
-
 export default function BuyerMasterSheetDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -284,7 +235,7 @@ export default function BuyerMasterSheetDetail() {
 
   const showToast = (type, text) => {
     setToast({ type, text });
-    setTimeout(() => setToast(null), 3200);
+    setTimeout(() => setToast(null), type === 'error' ? 5500 : 3200);
   };
 
   const fetchSheet = useCallback(async () => {
@@ -312,7 +263,9 @@ export default function BuyerMasterSheetDetail() {
 
   useEffect(() => {
     return () => {
-      if (pendingCapture?.previewUrl) URL.revokeObjectURL(pendingCapture.previewUrl);
+      if (pendingCapture?.previewUrl && pendingCapture.previewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(pendingCapture.previewUrl);
+      }
     };
   }, [pendingCapture]);
 
@@ -366,8 +319,33 @@ export default function BuyerMasterSheetDetail() {
     const { poId, category } = uploadTargetRef.current;
     if (!file || !poId || !category) return;
     const previewUrl = URL.createObjectURL(file);
-    setPendingCapture({ poId, category, file, previewUrl });
+    setPendingCapture({ poId, category, file, previewUrl, usedDataUrl: false, previewFailed: false });
     e.target.value = '';
+  };
+
+  const handlePreviewImageError = () => {
+    setPendingCapture((prev) => {
+      if (!prev) return prev;
+      if (prev.usedDataUrl) {
+        return { ...prev, previewFailed: true };
+      }
+      // Fallback from blob: URL to base64 data: URL for OEM Android WebViews
+      const reader = new FileReader();
+      reader.onload = () => {
+        setPendingCapture((cur) => {
+          if (!cur || cur.file !== prev.file) return cur;
+          if (cur.previewUrl && cur.previewUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(cur.previewUrl);
+          }
+          return { ...cur, previewUrl: String(reader.result || ''), usedDataUrl: true, previewFailed: !reader.result };
+        });
+      };
+      reader.onerror = () => {
+        setPendingCapture((cur) => (cur && cur.file === prev.file ? { ...cur, usedDataUrl: true, previewFailed: true } : cur));
+      };
+      reader.readAsDataURL(prev.file);
+      return { ...prev, usedDataUrl: true };
+    });
   };
 
   const uploadFilesDirect = async (poId, category, fileList) => {
@@ -452,7 +430,9 @@ export default function BuyerMasterSheetDetail() {
           .filter((item) => item.categories.length > 0);
         return nextMissing.length ? { ...prev, missing: nextMissing } : null;
       });
-      URL.revokeObjectURL(previewUrl);
+      if (previewUrl && previewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(previewUrl);
+      }
       setPendingCapture(null);
       showToast('success', ml('upload_success_toast', '1 photo saved!', { count: 1 }));
     } catch (err) {
@@ -1790,7 +1770,27 @@ export default function BuyerMasterSheetDetail() {
             </button>
           </div>
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', overflow: 'hidden' }}>
-            <img src={pendingCapture.previewUrl} alt="Preview" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: '10px' }} />
+            {pendingCapture.previewFailed ? (
+              <div style={{
+                background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.2)',
+                borderRadius: '14px', padding: '1.25rem', textAlign: 'center', color: '#e2e8f0', maxWidth: '320px',
+              }}>
+                <ImageIcon size={34} color="#94a3b8" style={{ marginBottom: '0.5rem' }} />
+                <div style={{ fontWeight: 700, fontSize: '0.92rem', marginBottom: '0.35rem' }}>
+                  Preview unavailable in this browser
+                </div>
+                <div style={{ fontSize: '0.78rem', color: '#cbd5e1', lineHeight: 1.4 }}>
+                  Tap <strong>Save Photo</strong> to upload directly, or open this link in <strong>Google Chrome</strong>.
+                </div>
+              </div>
+            ) : (
+              <img
+                src={pendingCapture.previewUrl}
+                alt=""
+                onError={handlePreviewImageError}
+                style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: '10px' }}
+              />
+            )}
           </div>
           <div style={{ padding: '1rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', background: 'rgba(15,23,42,0.95)' }}>
             <button

@@ -313,3 +313,44 @@ class BuyerMasterSheetAPITests(APITestCase):
         del_resp = self.client.delete(f'/api/buyer-master-sheets/{sheet_id}/')
         self.assertEqual(del_resp.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(os.path.exists(sample_path))
+
+    def test_rejects_solid_black_image_and_flattens_alpha_to_white(self):
+        self.client.force_authenticate(user=self.dispatcher1)
+        create_resp = self.client.post('/api/buyer-master-sheets/', {
+            'buyer': str(self.buyer.id),
+            'sheet_date': '2026-12-25',
+            'po_numbers': ['123456'],
+        }, format='json')
+        sheet_id = create_resp.data['id']
+        po_id = create_resp.data['pos'][0]['id']
+
+        # Solid black JPEG (simulating broken mobile browser canvas upload) must be rejected
+        black_file = SimpleUploadedFile('black.jpg', _make_jpeg_bytes(color=(0, 0, 0), size=(600, 600)), content_type='image/jpeg')
+        bad_resp = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/upload-photo/', {
+            'po_id': po_id,
+            'category': 'whole_item',
+            'image': black_file,
+        }, format='multipart')
+        self.assertEqual(bad_resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('black/blank', bad_resp.data['detail'].lower())
+        self.assertEqual(BuyerMasterSheetPhoto.objects.filter(po_id=po_id).count(), 0)
+
+        # Transparent RGBA PNG must flatten onto white (NOT black)
+        rgba = PILImage.new('RGBA', (400, 400), (0, 0, 0, 0))
+        rgba.paste((220, 40, 40, 255), (150, 150, 250, 250))
+        png_buf = io.BytesIO()
+        rgba.save(png_buf, format='PNG')
+        png_buf.seek(0)
+        png_file = SimpleUploadedFile('alpha.png', png_buf.getvalue(), content_type='image/png')
+        ok_resp = self.client.post(f'/api/buyer-master-sheets/{sheet_id}/upload-photo/', {
+            'po_id': po_id,
+            'category': 'whole_item',
+            'image': png_file,
+        }, format='multipart')
+        self.assertEqual(ok_resp.status_code, status.HTTP_200_OK)
+        saved_path = BuyerMasterSheetPhoto.objects.get(po_id=po_id).image.path
+        saved_im = PILImage.open(saved_path).convert('RGB')
+        corner_r, corner_g, corner_b = saved_im.getpixel((5, 5))
+        self.assertGreater(corner_r, 240)
+        self.assertGreater(corner_g, 240)
+        self.assertGreater(corner_b, 240)

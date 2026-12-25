@@ -10281,16 +10281,41 @@ class StoreTallyMasterImportView(APIView):
 
 # ─────────────────────────────── VCIF Container Inspection Sheet ViewSet ──────────────────────────────────
 
+class BlankImageError(ValueError):
+    """Raised when an uploaded image is completely solid black/empty."""
+
+
+def _flatten_image_to_rgb(pil_img):
+    """Composites images with alpha onto a white RGB background so transparency never turns black."""
+    if pil_img.mode in ('RGBA', 'LA') or (pil_img.mode == 'P' and 'transparency' in pil_img.info):
+        rgba = pil_img.convert('RGBA')
+        bg = PILImage.new('RGB', rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        return bg
+    if pil_img.mode != 'RGB':
+        return pil_img.convert('RGB')
+    return pil_img
+
+
+def _is_solid_black_image(pil_img):
+    """Detects dead #000000-#030303 frames caused by buggy mobile canvas/camera encoders."""
+    from PIL import ImageStat
+    stat = ImageStat.Stat(pil_img.convert('RGB'))
+    return all(hi <= 3 for _, hi in stat.extrema)
+
+
 def _compress_uploaded_inspection_image(uploaded_file):
     """
-    Normalizes EXIF rotation and converts any phone/desktop image into an optimized JPEG
-    (max 1600px on longest side) so MEDIA_ROOT storage stays compact across all 9 units.
+    Normalizes EXIF rotation, flattens alpha onto white, rejects solid-black blank frames,
+    and converts any phone/desktop image into an optimized JPEG (max 1600px on longest side)
+    so MEDIA_ROOT storage stays compact across all 9 units.
     """
     from PIL import ImageOps
     pil_img = PILImage.open(uploaded_file)
     pil_img = ImageOps.exif_transpose(pil_img)
-    if pil_img.mode not in ('RGB',):
-        pil_img = pil_img.convert('RGB')
+    pil_img = _flatten_image_to_rgb(pil_img)
+    if _is_solid_black_image(pil_img):
+        raise BlankImageError("Uploaded image is completely black/blank.")
     pil_img.thumbnail((1600, 1600), PILImage.Resampling.LANCZOS)
     buf = BytesIO()
     pil_img.save(buf, format='JPEG', quality=86, optimize=True)
@@ -10448,6 +10473,11 @@ class ContainerSheetViewSet(viewsets.ModelViewSet):
 
         try:
             compressed_file = _compress_uploaded_inspection_image(uploaded)
+        except BlankImageError:
+            return Response(
+                {'detail': 'Photo appears completely black/blank (browser camera issue). Please open this link in Google Chrome and take the photo again.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         except Exception:
             return Response(
                 {'detail': 'Unable to read uploaded image. Please take the photo again.'},
@@ -10931,6 +10961,11 @@ class BuyerMasterSheetViewSet(viewsets.ModelViewSet):
                     )
                     created_photos.append(photo)
                 self._mark_sheet_modified(sheet)
+        except BlankImageError:
+            return Response(
+                {'detail': 'Photo appears completely black/blank (browser camera issue). Please open this link in Google Chrome and upload the photo again.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         except Exception:
             return Response(
                 {'detail': 'Unable to read uploaded image. Please try taking the photo again.'},
